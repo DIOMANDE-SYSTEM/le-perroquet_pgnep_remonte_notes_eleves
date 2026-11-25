@@ -27454,7 +27454,21 @@ console.log('[sauvegarde] Sauvegarde TOTALE (données + barèmes + photos) — c
   install();
   setInterval(function () { install(); watchLogin(); try { enforceAll(); } catch (e) { } try { refreshBadge(); } catch (e) { } }, 1500);
   window.addEventListener('online', function () { setTimeout(pass, 1000); });
-  window.PGCSA = { trash: trashEntity, restore: restore, purge: purge, list: function () { return T.slice(); }, enforce: enforceAll, sync: pass, types: TYPES };
+  /* Levée du verrou quand un élément supprimé est volontairement RECRÉÉ (même identifiant / même nom) */
+  function release(id) {
+    var e = findEntry(id); if (!e || (e.etat !== 'trash' && e.etat !== 'purged')) return false;
+    e.etat = 'restored'; e.restaure_le = frDate(); e.maj = Date.now(); e.data = null; delete warned[e.id];
+    rebuild(); lsSaveT();
+    if (fbOK()) { try { var p = window._fb.set(COL, e.id, e); if (p && p.catch) p.catch(function () { }); } catch (er) { } }
+    if (e.type === 'user') {
+      try { var lg = String(e.ref || '').toLowerCase(), d = JSON.parse(localStorage.getItem('pgnep_deleted_users') || '[]'); var nd = d.filter(function (x) { return String(x).toLowerCase() !== lg; });
+        if (nd.length !== d.length) localStorage.setItem('pgnep_deleted_users', JSON.stringify(nd));
+        if (fbOK()) { var q = window._fb.del('deleted_users', e.ref); if (q && q.catch) q.catch(function () { }); } } catch (er) { }
+    }
+    try { refreshBadge(); } catch (er) { }
+    return true;
+  }
+  window.PGCSA = { trash: trashEntity, restore: restore, purge: purge, release: release, list: function () { return T.slice(); }, enforce: enforceAll, sync: pass, types: TYPES };
   console.log('✅ PGNEP : corbeille du Super Administrateur (écoles, IEPP, DRENAET, comptes)');
 })();
 
@@ -30932,6 +30946,123 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
 })();
 
 </script>
+<script id="pgnep-users-sync">
+/* PGNEP — Comptes utilisateurs : une correction enregistrée est conservée (module additif).
+   Cause : un compte existe dans le cloud sous deux fiches (clé = identifiant ET clé = uid). Les corrections étaient écrites sur une seule ;
+   au rechargement/synchronisation, l'ancienne fiche revenait et « annulait » la correction.
+   Correctif : (1) toute modification d'un compte est écrite sur les deux fiches ; (2) à la réception, les doublons d'un même
+   identifiant sont fusionnés (la fiche corrigée la plus récente l'emporte). Aucune donnée n'est supprimée. */
+(function(){
+ if(window.PGUSYNC)return;
+ var W=window,LAST={};
+ function sig(u){try{var c=Object.assign({},u);delete c.id;delete c.maj_le;return JSON.stringify(c);}catch(e){return '';}}
+ function merge(list){
+   if(!Array.isArray(list))return list;
+   var by={},order=[],dup=false;
+   list.forEach(function(u){
+     if(!u||!u.login){order.push({k:Math.random(),u:u});return;}
+     var k=String(u.login).toLowerCase();
+     if(!by[k]){by[k]=[u];order.push({k:k});}else{by[k].push(u);dup=true;}
+   });
+   if(!dup)return list;
+   return order.map(function(o){
+     if(o.u!==undefined)return o.u;
+     var g=by[o.k];if(g.length===1)return g[0];
+     g=g.slice().sort(function(a,b){ /* le plus récent en dernier ; à défaut, la fiche « clé = identifiant » (celle où les corrections étaient écrites) */
+       var ma=a.maj_le||'',mb=b.maj_le||'';if(ma!==mb)return ma<mb?-1:1;
+       var la=(String(a.id)===String(a.login))?1:0,lb=(String(b.id)===String(b.login))?1:0;return la-lb;});
+     var res=Object.assign.apply(null,[{}].concat(g));
+     var uid=g.map(function(x){return x.uid;}).filter(Boolean).pop();if(uid)res.uid=uid;
+     res.id=res.login;return res;
+   });
+ }
+ function patchFb(){
+   var fb=W._fb;if(!fb||fb.__pgus)return;
+   if(typeof fb.set==='function'){
+     var os=fb.set;
+     fb.set=function(col,id,data){
+       if(col!=='users'||!data||!data.login)return os.apply(this,arguments);
+       var s=sig(data),prev=LAST[data.login];
+       if(prev===s)return os.apply(this,arguments);
+       LAST[data.login]=s;
+       var d=Object.assign({},data,{maj_le:new Date().toISOString()});
+       var p=os.call(this,col,id,d);
+       var other=String(id)===String(data.login)?data.uid:data.login;
+       if(other&&String(other)!==String(id)){var d2=Object.assign({},d);delete d2.id;try{var p2=os.call(this,col,other,d2);if(p2&&p2.catch)p2.catch(function(){});}catch(e){}}
+       return p;
+     };
+   }
+   if(typeof fb.listen==='function'){
+     var ol=fb.listen;
+     fb.listen=function(col,cb){return ol.call(this,col,col==='users'?function(d){try{d=merge(d);}catch(e){}return cb(d);}:cb);};
+   }
+   fb.__pgus=1;
+ }
+ function tick(){
+   try{patchFb();}catch(e){}
+   try{
+     var DBx=W.DB||(typeof DB!=='undefined'?DB:null);if(!DBx||!Array.isArray(DBx.users))return;
+     var m=merge(DBx.users);if(m!==DBx.users&&m.length<DBx.users.length)DBx.users=m;
+     DBx.users.forEach(function(u){if(u&&u.login&&LAST[u.login]===undefined)LAST[u.login]=sig(u);});
+   }catch(e){}
+ }
+ setInterval(tick,1200);setTimeout(tick,50);
+ W.PGUSYNC={merge:merge,patch:patchFb};
+})();
+
+</script>
+<script id="pgnep-recreate">
+/* PGNEP — Recréer un compte / une école / une IEPP / une DRENAET supprimé(e) puis vidé(e) de la corbeille (module additif).
+   Cause : le « verrou anti-réapparition » de la corbeille (et la liste des comptes supprimés) restait actif pour l'identifiant ;
+   l'élément recréé était retiré de la liste et supprimé du cloud, ses écritures étaient bloquées.
+   Correctif : un élément présent dans la liste locale alors qu'il figure dans le verrou a été (re)créé volontairement → le verrou est levé
+   pour lui avant l'enregistrement local et cloud. Les éléments supprimés qui reviennent par synchronisation restent bloqués. */
+(function(){
+ if(window.PGRECREATE)return;
+ var W=window;
+ function kn(tp,k){return tp==='user'?String(k==null?'':k).toLowerCase():String(k==null?'':k);}
+ function nm(s){return String(s||'').trim().toLowerCase();}
+ function releaseFresh(col){
+   var C=W.PGCSA;if(!C||!C.list||!C.release)return 0;
+   var arr;try{arr=W.DB&&W.DB[col];}catch(e){}
+   if(!Array.isArray(arr)||!arr.length)return 0;
+   var n=0;
+   C.list().forEach(function(e){
+     var cfg=C.types[e.type];if(!cfg||cfg.col!==col||(e.etat!=='trash'&&e.etat!=='purged'))return;
+     var hit=arr.some(function(r){
+       if(!r)return false;
+       if(kn(e.type,cfg.key(r))===kn(e.type,e.ref))return true;
+       if(e.type==='user'&&r.id&&kn('user',r.id)===kn('user',e.ref))return true;
+       return !!cfg.nameKey&&nm(cfg.name(r))===nm(e.nom);
+     });
+     if(hit&&C.release(e.id))n++;
+   });
+   return n;
+ }
+ function install(){
+   try{
+     var s=W.save;
+     if(typeof s==='function'&&!s.__pgrc&&s.__pgcsa){
+       var w=function(key){try{releaseFresh(key);}catch(e){}return s.apply(this,arguments);};
+       w.__pgrc=1;w.__pgcsa=1;W.save=w;try{(0,eval)('save=window.save');}catch(e){}
+     }
+   }catch(e){}
+   try{
+     var fb=W._fb;
+     if(fb&&typeof fb.set==='function'&&!fb.set.__pgrc&&fb.set.__pgcsa){
+       var o=fb.set;
+       var f=function(col,id,data){try{releaseFresh(col);}catch(e){}return o.apply(this,arguments);};
+       f.__pgrc=1;f.__pgcsa=1;fb.set=f;
+     }
+   }catch(e){}
+ }
+ setInterval(install,1000);setTimeout(install,100);
+ W.PGRECREATE={releaseFresh:releaseFresh,install:install};
+})();
+
+</script>
+
+
 <script id="pgnep-entete">/* PGNEP — En-tête commun des documents imprimés : logo (gauche) · DRENAET / IEPP (centre) · armoiries + année scolaire (droite) — module additif */
 (function(){
  if(window.PGHDR)return;
