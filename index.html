@@ -31061,6 +31061,214 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
 })();
 
 </script>
+<script id="pgnep-antidup">
+/* PGNEP — Suppressions durables + anti-doublons élèves (module additif, aucune donnée supprimée sans passage par la Corbeille).
+   1) Suppression durable : le cache temps réel du cloud ne reçoit pas les suppressions → un élément supprimé (doublon, saisie à corriger,
+      « supprimer définitivement » de la corbeille) réapparaissait à la prochaine synchronisation. Une « pierre tombale » le masque,
+      la suppression est vérifiée côté serveur puis retentée ; si le serveur la refuse, un message l'indique.
+   2) Anti-doublons : impossible d'enregistrer (formulaire, import, restauration) un élève dont les références sont identiques à
+      un élève déjà saisi (nom, prénoms, matricule, date et lieu de naissance, noms des parents). Un doublon refusé par un import ou une
+      restauration est envoyé à la Corbeille (jamais perdu). */
+(function(){
+ if(window.PGANTID)return;
+ var W=window,COLS=['eleves','notes','corbeille'],LSK='pgnep_tomb',TOMB={};
+ try{TOMB=JSON.parse(localStorage.getItem(LSK)||'{}')||{};}catch(e){TOMB={};}
+ function purgeOk(){Object.keys(TOMB).forEach(function(c){Object.keys(TOMB[c]).forEach(function(i){if(TOMB[c][i].ok)delete TOMB[c][i];});});}
+ function persist(){try{localStorage.setItem(LSK,JSON.stringify(TOMB));}catch(e){}}
+ purgeOk();
+ function notif(m,t){try{if(typeof showNotif==='function')showNotif(m,t||'info');}catch(e){}}
+ function isCol(c){return COLS.indexOf(c)>=0;}
+ function addTomb(c,i){if(!isCol(c)||i==null)return;var k=String(i);TOMB[c]=TOMB[c]||{};if(!TOMB[c][k])TOMB[c][k]={t:Date.now(),n:0};persist();}
+ function clearTomb(c,i){if(TOMB[c]&&TOMB[c][String(i)]){delete TOMB[c][String(i)];persist();}}
+ function filt(c,d){if(!isCol(c)||!Array.isArray(d)||!TOMB[c])return d;var T=TOMB[c];return d.filter(function(x){return !(x&&T[String(x.id)]);});}
+ function rawDel(c,i){try{var p=W._fb.del(c,i);return p&&p.then?p:Promise.resolve();}catch(e){return Promise.reject(e);}}
+ function markOk(c,i){var t=TOMB[c]&&TOMB[c][String(i)];if(t){t.ok=1;persist();}}   /* le masque reste actif toute la session : le cache temps réel peut encore contenir la fiche */
+ var VER={};
+ function verify(c,i){
+   var k=c+'/'+i;if(VER[k])return;VER[k]=1;setTimeout(function(){delete VER[k];},4000);
+   var cl=W.PGSB&&W.PGSB.client;
+   if(!cl){markOk(c,i);return;}
+   cl.from('docs').select('id').eq('col',c).eq('id',String(i)).then(function(r){
+     if(!r||r.error)return;
+     if(!r.data||!r.data.length){markOk(c,i);return;}
+     var t=TOMB[c]&&TOMB[c][String(i)];if(!t)return;t.n=(t.n||0)+1;persist();
+     if(t.n>=3){clearTomb(c,i);notif('⚠️ Le serveur a refusé de supprimer une fiche ('+c+'). Vérifiez les droits de suppression de la table « docs » (Supabase).','error');return;}
+     rawDel(c,i).then(function(){setTimeout(function(){verify(c,i);},1500);},function(){});
+   },function(){});
+ }
+ function sweep(){
+   var now=Date.now();
+   Object.keys(TOMB).forEach(function(c){Object.keys(TOMB[c]).forEach(function(i){
+     if(now-TOMB[c][i].t>864e5){delete TOMB[c][i];return;}
+     if(!TOMB[c][i].ok)verify(c,i);
+   });});persist();
+ }
+ function wrapFn(name,make){
+   var fb=W._fb,cur=fb[name];if(typeof cur!=='function')return;
+   cur=make(cur);
+   Object.defineProperty(fb,name,{configurable:true,enumerable:true,get:function(){return cur;},set:function(v){cur=(typeof v==='function')?make(v):v;}});
+ }
+ function hookFb(){
+   var fb=W._fb;if(!fb||fb.__pgtb)return;
+   try{
+     wrapFn('del',function(o){return function(c,i){addTomb(c,i);var p=o.apply(this,arguments);if(p&&p.then)p.then(function(){setTimeout(function(){verify(c,i);},1200);},function(){});return p;};});
+     wrapFn('set',function(o){return function(c,i){if(isCol(c))clearTomb(c,i);return o.apply(this,arguments);};});
+     wrapFn('listen',function(o){return function(c,cb){return o.call(this,c,isCol(c)?function(d){return cb(filt(c,d));}:cb);};});
+     wrapFn('getAll',function(o){return function(c){var p=o.apply(this,arguments);return(isCol(c)&&p&&p.then)?p.then(function(d){return filt(c,d);}):p;};});
+     fb.__pgtb=1;
+   }catch(e){}
+ }
+
+ /* ───────── anti-doublons ───────── */
+ function strip(s){return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();}
+ function toks(s){return strip(s).replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(Boolean);}
+ function nameKey(r){return toks((r.nom||'')+' '+(r.prenoms||'')).sort().join(' ');}
+ function txt(s){return toks(s).join(' ');}
+ function alnum(s){return strip(s).replace(/[^a-z0-9]/g,'');}
+ function iso(v){var s=String(v==null?'':v).trim();if(!s)return '';var m=/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/.exec(s);if(m)return m[1]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[3]).slice(-2);m=/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/.exec(s);if(m)return m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);return s;}
+ var PK=/(^|_)(pere|mere|tuteur|tutrice|parent|pere_nom|mere_nom|nom_pere|nom_mere)|p[eè]re|m[eè]re/i;
+ function parents(r){var o={};Object.keys(r||{}).forEach(function(k){if(PK.test(k)&&typeof r[k]==='string'&&r[k].trim()){var v=txt(r[k]);if(v)o[k.toLowerCase()]=v;}});return o;}
+ function realMat(r){var m=alnum(r.matricule);return m.length>=4?m:'';}
+ function same(a,b){
+   if(!a||!b||a===b)return false;
+   var ma=realMat(a),mb=realMat(b);
+   if(ma&&mb&&ma===mb)return 'matricule';
+   if(!nameKey(a)||nameKey(a)!==nameKey(b))return false;
+   var cmp=0;
+   if(ma&&mb){if(ma!==mb)return false;cmp++;}
+   var da=iso(a.ddn),db=iso(b.ddn);if(da&&db){if(da!==db)return false;cmp++;}
+   var la=txt(a.lieu),lb=txt(b.lieu);if(la&&lb){if(la!==lb)return false;cmp++;}
+   var pa=parents(a),pb=parents(b),bad=false;
+   Object.keys(pa).forEach(function(k){if(pb[k]!==undefined){if(pb[k]!==pa[k])bad=true;else cmp++;}});
+   if(bad)return false;
+   if(cmp>=1)return 'références';
+   return(a.ecole_id&&a.ecole_id===b.ecole_id&&strip(a.classe)===strip(b.classe))?'nom, prénoms, école et classe':false;
+ }
+ function active(){try{return Array.isArray(DB.eleves)?DB.eleves:[];}catch(e){return [];}}
+ function findDup(rec,exclude){
+   var L=active();
+   for(var i=0;i<L.length;i++){var x=L[i];if(x===exclude)continue;var w=same(rec,x);if(w)return{rec:x,why:w};}
+   return null;
+ }
+ function label(x){var e='';try{var f=(DB.ecoles||[]).find(function(k){return k.id===x.ecole_id;});e=f?(f.nom||''):'';}catch(er){}
+   return (x.nom||'')+' '+(x.prenoms||'')+(x.matricule?' ['+x.matricule+']':'')+(x.classe?' — '+x.classe:'')+(e?' — '+e:'');}
+ function g(id){var e=document.getElementById(id);return e?String(e.value||'').trim():'';}
+
+ /* formulaire d'élève */
+ function wrapSave(){
+   var o=W.saveEleve;if(typeof o!=='function'||o.__pgad||W.__pgadSaveDone)return;
+   var w=function(){
+     try{
+       var rec={nom:g('e-nom').toUpperCase(),prenoms:g('e-prenoms'),matricule:g('e-matricule'),ddn:g('e-ddn'),lieu:g('e-lieu'),classe:g('e-classe'),ecole_id:g('e-ecole')};
+       try{var cu=currentUser;if(cu&&['instituteur','benevole'].indexOf(cu.role)>=0){var u=DB.users.find(function(x){return x.login===cu.login;});if(u){rec.classe=u.structure_val;rec.ecole_id=u.ecole_val;}}}catch(e){}
+       try{if(typeof resolveEcoleId==='function'&&rec.ecole_id)rec.ecole_id=resolveEcoleId(rec.ecole_id);}catch(e){}
+       ['pere','mere','nom_pere','nom_mere','tuteur'].forEach(function(k){var v=g('e-'+k);if(v)rec[k]=v;});
+       if(rec.nom&&rec.prenoms){
+         var ex;try{var ix=(0,eval)('editingEleveIdx');if(ix!==null&&ix!==undefined)ex=DB.eleves[ix];}catch(e){}
+         var d=findDup(rec,ex);
+         if(d){notif('⛔ Doublon : « '+label(d.rec)+' » existe déjà ('+d.why+' identiques). Enregistrement refusé.','error');return;}
+       }
+     }catch(e){}
+     return o.apply(this,arguments);
+   };
+   w.__pgad=1;W.saveEleve=w;W.__pgadSaveDone=1;try{(0,eval)('saveEleve=window.saveEleve');}catch(e){}
+ }
+
+ /* imports / restaurations / saisies diverses : contrôle à l'enregistrement */
+ var SEEN={},PREV={},NEWIDS={};
+ var LASTARR=null;
+ function snapshot(){var A=active();if(A!==LASTARR){if(LASTARR!==null)A.forEach(function(x){if(x&&x.id!=null&&!NEWIDS[x.id])SEEN[x.id]=1;});LASTARR=A;}
+   active().forEach(function(x){if(x&&x.id!=null){if(PREV[x.id])SEEN[x.id]=1;}});PREV={};active().forEach(function(x){if(x&&x.id!=null)PREV[x.id]=1;});}
+ function wrapSaveCol(){
+   var s=W.save;if(typeof s!=='function'||s.__pgad||W.__pgadSaveColDone||!s.__pgcsa)return;
+   var w=function(key){
+     if(key==='eleves'){try{purgeNew();}catch(e){}}
+     return s.apply(this,arguments);
+   };
+   w.__pgad=1;w.__pgcsa=1;W.__pgadSaveColDone=1;W.save=w;try{(0,eval)('save=window.save');}catch(e){}
+ }
+ function purgeNew(){
+   var L=active(),firsts=[],out=[],n=0;
+   for(var i=0;i<L.length;i++){
+     var x=L[i];
+     if(!x||SEEN[x.id]){firsts.push(x);continue;}
+     var dup=null;for(var j=0;j<firsts.length;j++){if(same(x,firsts[j])){dup=firsts[j];break;}}
+     if(dup){out.push({rec:x,of:dup});}else firsts.push(x);
+   }
+   if(!out.length)return;
+   var drop=new Set(out.map(function(o){return o.rec;}));
+   for(var k=L.length-1;k>=0;k--)if(drop.has(L[k]))L.splice(k,1);
+   if(!Array.isArray(DB.corbeille))DB.corbeille=[];
+   var ts=new Date().toLocaleString('fr-FR');
+   out.forEach(function(o){
+     var already=DB.corbeille.some(function(c){return c.id===o.rec.id;});
+     if(!already){var e=Object.assign({},o.rec,{_supprime_le:ts,_notes:[],_doublon_ecarte:true});DB.corbeille.push(e);try{if(W._firebaseReady&&W._fb&&W._fb.set){var p=W._fb.set('corbeille',e.id,e);if(p&&p.catch)p.catch(function(){});}}catch(er){}}
+     try{if(W._firebaseReady&&W._fb&&W._fb.del&&!already){/* fiche éventuellement déjà écrite dans le cloud */var q=W._fb.del('eleves',o.rec.id);if(q&&q.catch)q.catch(function(){});}}catch(er){}
+   });
+   try{save('corbeille');}catch(e){}
+   notif('⛔ '+out.length+' doublon(s) écarté(s) (références identiques à un élève existant) — placé(s) dans la Corbeille, restaurable(s) ou supprimable(s) définitivement.','warning');
+   try{if(typeof renderEleves==='function')renderEleves();if(typeof updateStats==='function')updateStats();}catch(e){}
+ }
+
+ function tick(){
+   try{hookFb();}catch(e){}
+   try{wrapSave();}catch(e){}
+   try{wrapSaveCol();}catch(e){}
+   try{snapshot();}catch(e){}
+ }
+ /* élèves déjà présents au chargement : jamais traités comme « nouveaux » */
+ try{active().forEach(function(x){if(x&&x.id!=null)SEEN[x.id]=1;});}catch(e){}
+ setInterval(tick,900);setTimeout(tick,50);
+ setInterval(sweep,60000);setTimeout(sweep,8000);
+ W.addEventListener('online',function(){setTimeout(sweep,1500);});
+ W.PGANTID={same:same,find:findDup,tomb:function(){return TOMB;},sweep:sweep,hook:hookFb};
+})();
+
+</script>
+<script id="pgnep-delscope">
+/* PGNEP — Suppression d'élèves dans son propre espace (instituteur / bénévole / directeur) — module additif.
+   Cause : le contrôle de suppression comparait l'école de l'élève à l'école du compte SANS la convertir (code / nom → identifiant),
+   alors que l'affichage des élèves, lui, la convertit. Un enseignant voyait donc ses élèves mais recevait
+   « Aucun des élèves sélectionnés ne peut être supprimé depuis votre périmètre ».
+   Correctif : le droit de suppression suit exactement le périmètre affiché (getScopeEleves) ; rien d'autre n'est élargi.
+   Les fiches supprimées vont toujours dans la Corbeille (restauration possible). */
+(function(){
+ if(window.PGDELSCOPE)return;
+ var W=window;
+ function cu(){try{return currentUser;}catch(e){return null;}}
+ function inScope(e){try{var s=getScopeEleves();return !!s&&s.indexOf(e)>=0;}catch(x){return false;}}
+ function roleOk(){var u=cu();return !!(u&&['admin','directeur','instituteur','benevole'].indexOf(u.role)>=0);}
+ function allowed(e){return !!e&&roleOk()&&(inScope(e));}
+ function install(){
+   var f=W.canDeleteEleveRecord;
+   if(typeof f==='function'&&!W.__pgdsA&&!f.__pgds){
+     var w=function(e){var r=false;try{r=f.apply(this,arguments);}catch(x){}return r||allowed(e);};
+     w.__pgds=1;W.__pgdsA=1;W.canDeleteEleveRecord=w;try{(0,eval)('canDeleteEleveRecord=window.canDeleteEleveRecord');}catch(x){}
+   }
+   var d=W.deleteEleve;
+   if(typeof d==='function'&&!W.__pgdsB&&!d.__pgds){
+     var w2=function(idx){
+       var u=cu(),rec=null,eleve=null,old=null;
+       try{
+         eleve=DB.eleves[idx];
+         if(u&&['instituteur','benevole'].indexOf(u.role)>=0&&eleve&&inScope(eleve)){
+           rec=DB.users.find(function(x){return x.login===u.login;});
+           if(rec){old={e:rec.ecole_val,c:rec.structure_val};rec.ecole_val=eleve.ecole_id;rec.structure_val=eleve.classe;}
+         }
+       }catch(x){}
+       try{return d.apply(this,arguments);}
+       finally{try{if(rec&&old){rec.ecole_val=old.e;rec.structure_val=old.c;}}catch(x){}}
+     };
+     w2.__pgds=1;W.__pgdsB=1;W.deleteEleve=w2;try{(0,eval)('deleteEleve=window.deleteEleve');}catch(x){}
+   }
+ }
+ setInterval(install,1000);setTimeout(install,100);
+ W.PGDELSCOPE={allowed:allowed,install:install};
+})();
+
+</script>
+
+
 
 
 <script id="pgnep-entete">/* PGNEP — En-tête commun des documents imprimés : logo (gauche) · DRENAET / IEPP (centre) · armoiries + année scolaire (droite) — module additif */
