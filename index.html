@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.03.17">
+<meta name="pgnep-build" content="2026.12.03.19">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -23959,7 +23959,7 @@ async function printList(list,single){ if(st.busy) return; st.busy=true; var w=w
 
 /* ───────────── Excel : liste, modèle, import ───────────── */
 function needXlsx(){ if(typeof XLSX==='undefined'||!XLSX.utils){ notif('⚠️ Module Excel non chargé (connexion requise). Réessayez dans un instant.','error'); return false; } return true; }
-function exportExcel(){ if(!needXlsx()) return; var l=filtered(); if(!l.length){notif('Aucun élève à exporter','error');return;} var ec=ecole(currentEcoleId())||{};
+function exportExcel(){ if(!needXlsx()) return; var l=selected().length?selected():filtered(); if(!l.length){notif('Aucun élève à exporter','error');return;} var ec=ecole(currentEcoleId())||{};
   var rows=[['N°','Matricule','Nom','Prénoms','Sexe','Date de naissance','Lieu de naissance','Classe','École','Photo']].concat(l.map(function(e,i){return [i+1,e.matricule||'',e.nom||'',e.prenoms||'',e.sexe||'',fmtDate(e.ddn),e.lieu||'',e.classe||'',ec.nom||'',st.photos[e.id]?'Oui':'Non'];}));
   var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'Cartes'); XLSX.writeFile(wb,fname('Liste_cartes')+'.xlsx'); }
 function modeleExcel(){ if(!needXlsx()) return;
@@ -32940,18 +32940,31 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
 <script id="pgnep-print-filtre">
 /* ══════════════════════════════════════════════════════════════════════
    [pgnep-print-filtre] — « 🖨 Alpha » / « 🖨 Rang » (Gestion des élèves) :
-   n'imprime que les élèves affichés par les filtres en cours (école, classe,
-   sexe, recherche), au lieu de tous les élèves du périmètre.
+   • n'imprime que les élèves affichés par les filtres en cours (école, classe,
+     sexe, recherche), au lieu de tous les élèves du périmètre ;
+   • si des élèves sont COCHÉS, n'imprime que les élèves cochés ;
+   • bouton « 🖨 Imprimer la sélection » dans la barre de sélection.
    Lecture seule : aucune donnée n'est modifiée.
    ══════════════════════════════════════════════════════════════════════ */
 (function(){
   'use strict';
   if(window.__pgnepPrintFiltre) return; window.__pgnepPrintFiltre=true;
+  function selIds(){ try{ return (typeof selectedEleveIds!=='undefined'&&selectedEleveIds&&selectedEleveIds.size)?selectedEleveIds:null; }catch(e){ return null; } }
+  function donnees(){
+    var data=null;
+    try{ if(typeof getElevesFiltres==='function') data=getElevesFiltres(); }catch(e){}
+    var S=selIds();
+    if(S){
+      var sel=(data||[]).filter(function(e){ return S.has(String(e.id)); });
+      if(!sel.length){ try{ sel=getScopeEleves().filter(function(e){ return S.has(String(e.id)); }); }catch(e){ sel=[]; } }
+      if(sel.length) return {data:sel, sel:true};
+    }
+    return {data:data, sel:false};
+  }
   function install(){
     var o=window.printListeClasse; if(typeof o!=='function'||o.__pgpf) return;
     var w=function(mode){
-      var data=null;
-      try{ if(typeof getElevesFiltres==='function') data=getElevesFiltres(); }catch(e){}
+      var d=donnees(), data=d.data;
       if(!data) return o.apply(this,arguments);
       var orig=window.getScopeEleves;
       window.getScopeEleves=function(){ return data; };
@@ -32960,7 +32973,71 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
     w.__pgpf=true; window.printListeClasse=w;
     try{ (0,eval)('printListeClasse=window.printListeClasse'); }catch(e){}
   }
+  /* Bouton « Imprimer la sélection » dans la barre de sélection (suit l'ordre choisi : alphabétique ou rang) */
+  function bouton(){
+    try{
+      var bar=document.getElementById('bulk-eleves-bar'); if(!bar) return;
+      var b=document.getElementById('pgnep-print-sel'), S=selIds(), n=S?S.size:0;
+      if(!b){
+        b=document.createElement('button'); b.id='pgnep-print-sel'; b.type='button'; b.className='btn btn-secondary btn-sm';
+        b.onclick=function(){ var t=document.getElementById('filt-tri'); if(!selIds()) return; window.printListeClasse((t&&t.value==='rang')?'rang':'alpha'); };
+        var del=document.getElementById('bulk-delete-eleves-btn'); bar.insertBefore(b,del||null);
+      }
+      b.disabled=!n; b.textContent='🖨 Imprimer la sélection'+(n?' ('+n+')':'');
+    }catch(e){}
+  }
+  install(); bouton();
+  setTimeout(function(){ install(); bouton(); },1500);
+  setInterval(function(){ install(); bouton(); },1500);
+  document.addEventListener('change',function(){ setTimeout(bouton,50); },true);
+  document.addEventListener('click',function(){ setTimeout(bouton,50); },true);
+})();
+</script>
+<script id="pgnep-export-selection">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-export-selection] — Exports Excel / CSV des élèves : quand des
+   élèves sont COCHÉS dans « Gestion des élèves », l'export ne contient que
+   les élèves cochés (dans les limites des droits de l'utilisateur).
+   • Depuis « Gestion des élèves » : application directe.
+   • Depuis un autre menu (Export, Résultats…) : une confirmation est demandée
+     avant de limiter l'export à la sélection.
+   Sans élève coché, tout fonctionne comme avant. Lecture seule : aucune donnée
+   n'est modifiée ; la sauvegarde JSON complète n'est jamais limitée.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+  'use strict';
+  if(window.__pgnepExportSel) return; window.__pgnepExportSel=true;
+  var NAMES=['exportElevesCSV','exportElevesXLSX','exportResultatsCSV','exportResultatsXLSX','exportCompletXLSX','exportClasseCompletXLSX','exportMatieresByClasseCSV','exportMatieresByClasseXLSX'];
+  var cache={t:0,ok:null};
+  function selIds(){ try{ return (typeof selectedEleveIds!=='undefined'&&selectedEleveIds&&selectedEleveIds.size)?selectedEleveIds:null; }catch(e){ return null; } }
+  function surEleves(){ var p=document.getElementById('page-eleves'); return !!(p&&p.classList.contains('active')); }
+  function notif(m,t){ try{ if(typeof showNotif==='function') showNotif(m,t||'success'); }catch(e){} }
+  function accord(n){
+    if(surEleves()) return true;
+    if(cache.ok!==null&&Date.now()-cache.t<3000) return cache.ok;     /* « Tout exporter » enchaîne plusieurs exports : une seule question */
+    var ok=true; try{ ok=window.confirm(n+' élève(s) sont cochés dans « Gestion des élèves ».\n\nOK = exporter uniquement les élèves cochés.\nAnnuler = exporter comme d\'habitude (tous les élèves concernés).'); }catch(e){ ok=false; }
+    cache={t:Date.now(),ok:ok}; return ok;
+  }
+  function wrap(name){
+    var o=window[name]; if(typeof o!=='function'||o.__pgsel) return;
+    var w=function(){
+      var S=selIds(), self=this, args=arguments;
+      if(!S) return o.apply(self,args);
+      var scope0; try{ scope0=window.getScopeEleves(); }catch(e){ return o.apply(self,args); }
+      var scope=(scope0||[]).filter(function(e){ return S.has(String(e.id)); });
+      if(!scope.length||!accord(scope.length)) return o.apply(self,args);
+      var gs=window.getScopeEleves, gf=window.getElevesFiltres;
+      window.getScopeEleves=function(){ return scope; };
+      window.getElevesFiltres=function(){ return scope; };
+      try{ var r=o.apply(self,args); notif('Export limité aux '+scope.length+' élève(s) sélectionné(s).'); return r; }
+      finally{ window.getScopeEleves=gs; window.getElevesFiltres=gf; }
+    };
+    w.__pgsel=true; window[name]=w;
+    try{ (0,eval)(name+'=window.'+name); }catch(e){}
+  }
+  function install(){ NAMES.forEach(wrap); }
   install(); setTimeout(install,1500); setInterval(install,1500);
+  window.PGSEL_EXPORT={install:install,selIds:selIds};
 })();
 </script>
 <script id="pgnep-messagerie">
