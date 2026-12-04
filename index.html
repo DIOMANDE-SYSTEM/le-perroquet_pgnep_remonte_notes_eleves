@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.03.23">
+<meta name="pgnep-build" content="2026.12.03.24">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -33059,16 +33059,19 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
   var LS='pgnep_recap_print_opt';
   /* mm utiles par page (marges @page déduites) et réglages par format */
   var FMT={
-    A4:{H:190,W:283,rMin:2.5,rMax:4.6},
-    A3:{H:277,W:406,rMin:2.6,rMax:5.6}
+    A4L:{H:190,W:283,rMin:2.5,rMax:4.6,h1:26},
+    A3L:{H:277,W:406,rMin:2.6,rMax:5.6,h1:26},
+    A4P:{H:277,W:196,rMin:2.5,rMax:4.6,h1:31},
+    A3P:{H:400,W:283,rMin:2.6,rMax:5.6,h1:29}
   };
-  var HDR1=26, THEAD=8.8, SUMM=54;     /* en-tête+titre (1re page) · en-tête du tableau · effectifs+âges+signatures+total */
+  function key(f,o){ return (f==='A3'?'A3':'A4')+(o==='P'?'P':'L'); }
+  var THEAD=8.8, SUMM=56;     /* en-tête+titre (1re page) · en-tête du tableau · effectifs+âges+signatures+total */
   function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 
   /* ─── Plan de pagination ─── */
-  function plan(n,fmt,maxRows){
-    var F=FMT[fmt]||FMT.A4, maxR=Math.max(20,maxRows||70);
-    if(n<=0) return {P:1,counts:[0],r:F.rMax,fmt:fmt};
+  function plan(n,fmt,maxRows,ori){
+    var K=key(fmt,ori), F=FMT[K], HDR1=F.h1, maxR=Math.max(20,maxRows||70), o=(ori==='P'?'P':'L');
+    if(n<=0) return {P:1,counts:[0],r:F.rMax,fmt:fmt,ori:o,key:K};
     for(var P=1;P<=60;P++){
       for(var r=F.rMax;r>=F.rMin-1e-9;r-=0.05){
         var c1=Math.floor((F.H-HDR1-THEAD)/r), cn=Math.floor((F.H-THEAD)/r), sR=Math.ceil(SUMM/r), caps=[], i;
@@ -33088,20 +33091,20 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
         /* hauteur de ligne finale : la page la plus chargée décide (au plus rMax) */
         var rf=F.rMax;
         for(i=0;i<P;i++){ if(!counts[i]) continue; var av=F.H-THEAD-(i===0?HDR1:0)-(i===P-1?SUMM:0); rf=Math.min(rf,av/counts[i]); }
-        return {P:P,counts:counts,r:Math.max(F.rMin,Math.floor(rf*100)/100),fmt:fmt};
+        return {P:P,counts:counts,r:Math.max(F.rMin,Math.floor(rf*100)/100),fmt:fmt,ori:o,key:K};
       }
     }
-    return {P:1,counts:[n],r:F.rMin,fmt:fmt};
+    return {P:1,counts:[n],r:F.rMin,fmt:fmt,ori:o,key:K};
   }
 
   /* ─── Rendu ─── */
   function css(pl){
-    var r=pl.r, fs=Math.max(5.2,Math.min(10.5,r*2.55)), sf=pl.fmt==='A3'?1.3:1, pgH=FMT[pl.fmt].H;
-    return '@page{size:'+(pl.fmt==='A3'?'A3':'A4')+' landscape;margin:6mm 7mm 8mm 7mm;@bottom-center{content:"__FOOT__  —  Page " counter(page) " sur " counter(pages);font-size:7px;color:#333}}'+
+    var r=pl.r, fs=Math.max(5.2,Math.min(pl.ori==='P'?7.6:10.5,r*2.55)), sf=pl.fmt==='A3'?1.3:1, pgH=FMT[pl.key].H, por=(pl.ori==='P');
+    return '@page{size:'+(pl.fmt==='A3'?'A3':'A4')+(por?' portrait':' landscape')+';margin:6mm 7mm 8mm 7mm;@bottom-center{content:"__FOOT__  —  Page " counter(page) " sur " counter(pages);font-size:7px;color:#333}}'+
       '*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}html,body{margin:0;padding:0}body{font-family:Arial,Helvetica,sans-serif;color:#111}'+
       '.pg{height:'+pgH+'mm;overflow:hidden;page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}'+
       '.hd{width:100%;border-collapse:collapse;height:'+(15*1)+'mm;margin:0}.hd td{vertical-align:top;padding:0;border:none}'+
-      '.hd .l{font-size:'+(7.2*sf)+'px;line-height:1.28;text-align:left}.hd .r{width:62mm;text-align:right;font-size:'+(6.4*sf)+'px;line-height:1.25}.hd .r img{height:13mm;width:auto;display:block;margin:0 0 0.6mm auto}'+
+      '.hd .l{font-size:'+(7.2*sf)+'px;line-height:1.28;text-align:left}.hd .r{width:'+(por?52:62)+'mm;text-align:right;font-size:'+(6.4*sf)+'px;line-height:1.25}.hd .r img{height:13mm;width:auto;display:block;margin:0 0 0.6mm auto}'+
       '.ttl{background:'+COL.orange+';border:0.3mm solid #c7811e;text-align:center;font-weight:800;font-size:'+(9.5*sf)+'px;height:5.2mm;line-height:4.6mm;margin:1.2mm 0 0.8mm}'+
       'table.t{border-collapse:collapse;width:100%;table-layout:fixed}table.t th,table.t td{border:0.18mm solid #444;text-align:center;padding:0;overflow:hidden;white-space:nowrap}'+
       'table.t th{background:'+COL.green+';color:#fff;font-size:'+(5.8*sf)+'px;height:3.9mm;line-height:3.9mm}'+
@@ -33111,9 +33114,9 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
       '.sm th.h{background:'+COL.salmon+';color:#fff}.sm th{background:#fff;color:#111}.sm td.b{font-weight:bold;text-align:left}'+
       '.sg{width:100%;border-collapse:collapse;margin-top:2mm;font-size:'+(7.2*sf)+'px}.sg td{border:none;vertical-align:top;padding:0 2mm;width:50%;line-height:1.35}.sg .d{text-align:right}.sg .fait{width:100%;text-align:right}.sg .sp{height:8mm}';
   }
-  function colgroup(){
-    var s='<colgroup><col style="width:2.2%"><col style="width:10.5%"><col style="width:21%">';
-    for(var i=0;i<25;i++) s+='<col style="width:2.45%">'; return s+'<col style="width:5.1%"></colgroup>';
+  function colgroup(ori){
+    var P=(ori==='P'), s='<colgroup><col style="width:'+(P?2.6:2.2)+'%"><col style="width:'+(P?12.5:10.5)+'%"><col style="width:'+(P?24:21)+'%">', w=P?2.2:2.45;
+    for(var i=0;i<25;i++) s+='<col style="width:'+w+'%">'; return s+'<col style="width:'+(P?5.9:5.1)+'%"></colgroup>';
   }
   function thead(){
     var s='<thead><tr><th rowspan="2">N°</th><th rowspan="2">MATRICULE</th><th rowspan="2" style="text-align:left;padding-left:0.8mm">NOM ET PRÉNOMS</th>'+
@@ -33154,19 +33157,19 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
     return '<div class="sm"><div>'+eff+'</div><div>'+ages+'</div></div>'+sg;
   }
   function build(M,armo,opt){
-    var pl=plan(M.rows.length,opt.fmt,opt.max), pages=[], idx=0;
+    var pl=plan(M.rows.length,opt.fmt,opt.max,opt.ori), pages=[], idx=0;
     for(var p=0;p<pl.P;p++){
       var n=pl.counts[p], body='';
       for(var i=0;i<n;i++) body+=rowHtml(M.rows[idx++]);
       if(!M.rows.length&&p===0) body='<tr><td colspan="29" style="height:8mm">Aucun élève dans cette classe.</td></tr>';
       var last=(p===pl.P-1);
-      pages.push('<div class="pg">'+(p===0?header(M,armo):'')+'<table class="t">'+colgroup()+thead()+'<tbody>'+body+'</tbody>'+(last?tfoot(M):'')+'</table>'+(last?summary(M):'')+'</div>');
+      pages.push('<div class="pg">'+(p===0?header(M,armo):'')+'<table class="t">'+colgroup(pl.ori)+thead()+'<tbody>'+body+'</tbody>'+(last?tfoot(M):'')+'</table>'+(last?summary(M):'')+'</div>');
     }
     return {html:pages.join(''),plan:pl,css:css(pl)};
   }
 
   /* ─── Fenêtre d'options (A4 / A3 · élèves par page) ─── */
-  function load(){ try{ var o=JSON.parse(localStorage.getItem(LS)||'{}'); return {fmt:o.fmt==='A3'?'A3':'A4',max:[40,50,60,70,80,100].indexOf(+o.max)>=0?+o.max:70}; }catch(e){ return {fmt:'A4',max:70}; } }
+  function load(){ try{ var o=JSON.parse(localStorage.getItem(LS)||'{}'); return {fmt:o.fmt==='A3'?'A3':'A4',ori:o.ori==='P'?'P':'L',max:[40,50,60,70,80,100].indexOf(+o.max)>=0?+o.max:70}; }catch(e){ return {fmt:'A4',ori:'L',max:70}; } }
   function save(o){ try{ localStorage.setItem(LS,JSON.stringify(o)); }catch(e){} }
   function modelOf(scope){
     var R=window.SYNR; if(!R||!R._model) return null;
@@ -33189,7 +33192,9 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
     d.innerHTML='<div style="background:#fff;border-radius:12px;padding:18px 20px;width:min(430px,92vw);box-shadow:0 10px 40px rgba(0,0,0,.35)">'+
       '<div style="font-weight:800;font-size:16px;color:#055a2b;margin-bottom:10px">🖨️ Impression du tableau récapitulatif · '+esc(M.cl||'')+'</div>'+
       '<div style="font-size:13px;margin-bottom:6px"><b>Format du papier</b></div>'+
-      '<label style="margin-right:14px"><input type="radio" name="pgrp-f" value="A4"> A4 paysage</label><label><input type="radio" name="pgrp-f" value="A3"> A3 paysage <span style="color:#64748b">(plus d’élèves, lignes plus grandes)</span></label>'+
+      '<label style="margin-right:14px"><input type="radio" name="pgrp-f" value="A4"> A4</label><label><input type="radio" name="pgrp-f" value="A3"> A3 <span style="color:#64748b">(plus d’élèves, lignes plus grandes)</span></label>'+
+      '<div style="font-size:13px;margin:12px 0 6px"><b>Orientation</b></div>'+
+      '<label style="margin-right:14px"><input type="radio" name="pgrp-o" value="L"> ↔ Paysage <span style="color:#64748b">(tableau plus large)</span></label><label><input type="radio" name="pgrp-o" value="P"> ↕ Portrait <span style="color:#64748b">(plus d’élèves par page)</span></label>'+
       '<div style="font-size:13px;margin:12px 0 6px"><b>Élèves par page (maximum)</b></div>'+
       '<select id="pgrp-m" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px">'+[40,50,60,70,80,100].map(function(v){ return '<option value="'+v+'">'+v+'</option>'; }).join('')+'</select>'+
       '<div id="pgrp-i" style="margin:12px 0;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:12.5px;line-height:1.45"></div>'+
@@ -33197,12 +33202,13 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="pgrp-x" style="padding:8px 14px;border:1px solid #cbd5e1;background:#fff;border-radius:8px;cursor:pointer">Annuler</button>'+
       '<button type="button" id="pgrp-ok" style="padding:8px 16px;border:0;background:#055a2b;color:#fff;border-radius:8px;font-weight:700;cursor:pointer">'+(kind==='pdf'?'📕 Générer':'🖨️ Imprimer')+'</button></div></div>';
     document.body.appendChild(d);
-    function cur(){ var f=d.querySelector('input[name=pgrp-f]:checked'); return {fmt:f?f.value:'A4',max:+d.querySelector('#pgrp-m').value}; }
+    function cur(){ var f=d.querySelector('input[name=pgrp-f]:checked'), g=d.querySelector('input[name=pgrp-o]:checked'); return {fmt:f?f.value:'A4',ori:g?g.value:'L',max:+d.querySelector('#pgrp-m').value}; }
     function info(){
-      var c=cur(), pl=plan(n,c.fmt,c.max), mx=Math.max.apply(null,pl.counts);
-      d.querySelector('#pgrp-i').innerHTML='<b>'+n+' élève(s)</b> → <b>'+pl.P+' page(s) '+c.fmt+'</b>'+(pl.P>1?' (environ '+mx+' élèves par page)':'')+' · hauteur de ligne '+pl.r.toFixed(1)+' mm'+(pl.r<2.8?'<br><span style="color:#b45309">Texte très petit : l’A3 est conseillé pour cet effectif.</span>':'');
+      var c=cur(), pl=plan(n,c.fmt,c.max,c.ori), mx=Math.max.apply(null,pl.counts);
+      d.querySelector('#pgrp-i').innerHTML='<b>'+n+' élève(s)</b> → <b>'+pl.P+' page(s) '+c.fmt+' '+(c.ori==='P'?'portrait':'paysage')+'</b>'+(pl.P>1?' (environ '+mx+' élèves par page)':'')+' · hauteur de ligne '+pl.r.toFixed(1)+' mm'+(pl.r<2.8?'<br><span style="color:#b45309">Texte très petit : l’A3 est conseillé pour cet effectif.</span>':'');
     }
     [].forEach.call(d.querySelectorAll('input[name=pgrp-f]'),function(x){ x.checked=(x.value===o.fmt); x.onchange=info; });
+    [].forEach.call(d.querySelectorAll('input[name=pgrp-o]'),function(x){ x.checked=(x.value===o.ori); x.onchange=info; });
     d.querySelector('#pgrp-m').value=String(o.max); d.querySelector('#pgrp-m').onchange=info; info();
     d.querySelector('#pgrp-x').onclick=function(){ d.remove(); };
     d.addEventListener('click',function(e){ if(e.target===d) d.remove(); });
@@ -33219,7 +33225,7 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
     };
     R.exp.__pgrp=true;
   }
-  window.PGRP={plan:plan,build:build,dialog:dialog,install:install,FMT:FMT};
+  window.PGRP={plan:plan,build:build,dialog:dialog,install:install,FMT:FMT,key:key};
   install(); setTimeout(install,1500); setInterval(install,2000);
 })();
 </script>
