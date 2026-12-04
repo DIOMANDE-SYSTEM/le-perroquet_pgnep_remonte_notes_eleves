@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.03.19">
+<meta name="pgnep-build" content="2026.12.03.23">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -20766,7 +20766,7 @@ function signHtml(M,inter){
   function F(f,ph,dots){return inter?('<span class="synr-ed" contenteditable="true" data-f="'+f+'" data-ph="'+esc(ph)+'">'+esc(H[f])+'</span>'):(esc(H[f])||dots||'');}
   return '<table class="synr-sign" width="100%" cellspacing="0"><tr><td colspan="2" class="fait">Fait à '+F('lieu','……………','……………………')+', le <b>'+F('date','../../....','')+'</b></td></tr>'+
     '<tr><td class="g"><b>Le Maître de la classe</b> ('+esc(M.cl)+')<br><br><b>'+F('maitre','Nom et prénoms du maître','………………………………')+'</b><br><small>(Signature)</small><div class="sp"></div></td>'+
-    '<td class="d"><b>Le Directeur de l\'EPP</b><br>'+esc(H.ecole)+'<br><br><b>'+F('directeur','Nom et prénoms du Directeur','………………………………')+'</b><br><small>(Cachet et signature)</small><div class="sp"></div></td></tr></table>';
+    '<td class="d"><b>Le Directeur (trice) de l’</b>'+esc(H.ecole)+'<br><br><b>'+F('directeur','Nom et prénoms du Directeur','………………………………')+'</b><br><small>(Cachet et signature)</small><div class="sp"></div></td></tr></table>';
 }
 
 function docHtml(M,inter){return entHtml(M,inter)+tblHtml(M,inter)+'<div style="height:10px"></div>'+subHtml(M)+signHtml(M,inter);}
@@ -20956,7 +20956,7 @@ function exportExcel(scope){
   a.push(['GARÇONS'].concat(AGES.map(function(x){return M.ageG[x];})));
   a.push(['FILLES'].concat(AGES.map(function(x){return M.ageF[x];})));
   a.push(['GARÇONS ET FILLES'].concat(AGES.map(function(x){return M.T.age[x];})));
-  a.push([]);a.push(['','','','','','','','','','','','','','','','','','','','','','','','','','','','Fait à '+(H.lieu||'……………')+', le '+H.date]);a.push(['Le Maître de la classe ('+M.cl+')','','','','','','','','','','','','','','','','','','','','','','','','','',"Le Directeur de l'EPP "+H.ecole]);a.push([H.maitre||'………………………','','','','','','','','','','','','','','','','','','','','','','','','','',H.directeur||'………………………']);a.push(['(Signature)','','','','','','','','','','','','','','','','','','','','','','','','','','(Cachet et signature)']);
+  a.push([]);a.push(['','','','','','','','','','','','','','','','','','','','','','','','','','','','Fait à '+(H.lieu||'……………')+', le '+H.date]);a.push(['Le Maître de la classe ('+M.cl+')','','','','','','','','','','','','','','','','','','','','','','','','','',"Le Directeur (trice) de l’"+H.ecole]);a.push([H.maitre||'………………………','','','','','','','','','','','','','','','','','','','','','','','','','',H.directeur||'………………………']);a.push(['(Signature)','','','','','','','','','','','','','','','','','','','','','','','','','','(Cachet et signature)']);
   var ws=XLSX.utils.aoa_to_sheet(a);
   ws['!cols']=[{wch:5},{wch:16},{wch:34}].concat(AGES.concat(SC,ST).map(function(){return {wch:4};})).concat([{wch:14}]);
   var wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,('Récap '+M.cl).slice(0,31));
@@ -33038,6 +33038,266 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
   function install(){ NAMES.forEach(wrap); }
   install(); setTimeout(install,1500); setInterval(install,1500);
   window.PGSEL_EXPORT={install:install,selIds:selIds};
+})();
+</script>
+<script id="pgnep-recap-print">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-recap-print] — TABLEAU RÉCAPITULATIF · impression / PDF compact
+   • En-tête réduit : texte administratif en haut à gauche, armoiries à
+     l'extrémité droite (sans « République… Union… », sans bandeau/logo au-dessus).
+   • Choix A4 ou A3 (paysage) et nombre maximal d'élèves par page (70 par défaut).
+   • Pagination intelligente : nombre de pages minimal, élèves répartis
+     équitablement, hauteur des lignes ajustée à l'effectif, tableaux EFFECTIFS
+     et ÂGES + signatures placés sur la dernière page là où il y a la place.
+   Lecture seule : aucune donnée n'est modifiée. Word / Excel inchangés.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+  'use strict';
+  if(window.PGRP) return;
+  var AGES=[3,4,5,6,7,8,9,10,11,12,13,14,15], SC=[1,2,3], ST=[1,2,3,4,5,6,7,8,9];
+  var COL={green:'#2f9e7c',orange:'#f4a83c',salmon:'#f26d52',blue:'#4aa3df',pink:'#ec4f8b',sc:'#f6923a',st:'#3fb56a',grey:'#bdb5b5'};
+  var LS='pgnep_recap_print_opt';
+  /* mm utiles par page (marges @page déduites) et réglages par format */
+  var FMT={
+    A4:{H:190,W:283,rMin:2.5,rMax:4.6},
+    A3:{H:277,W:406,rMin:2.6,rMax:5.6}
+  };
+  var HDR1=26, THEAD=8.8, SUMM=54;     /* en-tête+titre (1re page) · en-tête du tableau · effectifs+âges+signatures+total */
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+
+  /* ─── Plan de pagination ─── */
+  function plan(n,fmt,maxRows){
+    var F=FMT[fmt]||FMT.A4, maxR=Math.max(20,maxRows||70);
+    if(n<=0) return {P:1,counts:[0],r:F.rMax,fmt:fmt};
+    for(var P=1;P<=60;P++){
+      for(var r=F.rMax;r>=F.rMin-1e-9;r-=0.05){
+        var c1=Math.floor((F.H-HDR1-THEAD)/r), cn=Math.floor((F.H-THEAD)/r), sR=Math.ceil(SUMM/r), caps=[], i;
+        for(i=0;i<P;i++){ var c=(i===0?c1:cn); if(i===P-1) c-=sR; caps.push(Math.min(maxR,c)); }
+        var tot=0; caps.forEach(function(c){ tot+=Math.max(0,c); }); if(tot<n) continue;
+        var counts=[], base=Math.floor(n/P), rem=n%P;
+        for(i=0;i<P;i++) counts.push(base+(i<rem?1:0));
+        /* excédents : on reporte vers les pages qui ont de la marge */
+        var guard=0, moved=true;
+        while(moved&&guard++<500){ moved=false;
+          for(i=0;i<P;i++){ if(counts[i]>Math.max(0,caps[i])){ var ex=counts[i]-Math.max(0,caps[i]); counts[i]-=ex;
+              for(var j=0;j<P&&ex>0;j++){ var room=Math.max(0,caps[j])-counts[j]; if(room>0){ var t=Math.min(room,ex); counts[j]+=t; ex-=t; } }
+              if(ex>0){ counts[i]+=ex; } else moved=true; } }
+        }
+        var ok=true; for(i=0;i<P;i++) if(counts[i]>Math.max(0,caps[i])) ok=false;
+        if(!ok) continue;
+        /* hauteur de ligne finale : la page la plus chargée décide (au plus rMax) */
+        var rf=F.rMax;
+        for(i=0;i<P;i++){ if(!counts[i]) continue; var av=F.H-THEAD-(i===0?HDR1:0)-(i===P-1?SUMM:0); rf=Math.min(rf,av/counts[i]); }
+        return {P:P,counts:counts,r:Math.max(F.rMin,Math.floor(rf*100)/100),fmt:fmt};
+      }
+    }
+    return {P:1,counts:[n],r:F.rMin,fmt:fmt};
+  }
+
+  /* ─── Rendu ─── */
+  function css(pl){
+    var r=pl.r, fs=Math.max(5.2,Math.min(10.5,r*2.55)), sf=pl.fmt==='A3'?1.3:1, pgH=FMT[pl.fmt].H;
+    return '@page{size:'+(pl.fmt==='A3'?'A3':'A4')+' landscape;margin:6mm 7mm 8mm 7mm;@bottom-center{content:"__FOOT__  —  Page " counter(page) " sur " counter(pages);font-size:7px;color:#333}}'+
+      '*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}html,body{margin:0;padding:0}body{font-family:Arial,Helvetica,sans-serif;color:#111}'+
+      '.pg{height:'+pgH+'mm;overflow:hidden;page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}'+
+      '.hd{width:100%;border-collapse:collapse;height:'+(15*1)+'mm;margin:0}.hd td{vertical-align:top;padding:0;border:none}'+
+      '.hd .l{font-size:'+(7.2*sf)+'px;line-height:1.28;text-align:left}.hd .r{width:62mm;text-align:right;font-size:'+(6.4*sf)+'px;line-height:1.25}.hd .r img{height:13mm;width:auto;display:block;margin:0 0 0.6mm auto}'+
+      '.ttl{background:'+COL.orange+';border:0.3mm solid #c7811e;text-align:center;font-weight:800;font-size:'+(9.5*sf)+'px;height:5.2mm;line-height:4.6mm;margin:1.2mm 0 0.8mm}'+
+      'table.t{border-collapse:collapse;width:100%;table-layout:fixed}table.t th,table.t td{border:0.18mm solid #444;text-align:center;padding:0;overflow:hidden;white-space:nowrap}'+
+      'table.t th{background:'+COL.green+';color:#fff;font-size:'+(5.8*sf)+'px;height:3.9mm;line-height:3.9mm}'+
+      'table.t td{height:'+(r-0.2).toFixed(2)+'mm;line-height:'+(r-0.2).toFixed(2)+'mm;font-size:'+fs+'px}table.t td.l{text-align:left;padding-left:0.8mm}table.t td.nm{text-align:left;padding-left:0.8mm}'+
+      'table.t tfoot th{background:#fff;color:#111;font-size:'+(5.8*sf)+'px;height:'+Math.max(3.9,r-0.2).toFixed(2)+'mm}'+
+      '.sm{display:flex;gap:4mm;margin-top:2.2mm;align-items:flex-start}.sm>div{flex:0 0 auto}.sm table{border-collapse:collapse;font-size:'+(6.2*sf)+'px}.sm th,.sm td{border:0.18mm solid #444;text-align:center;padding:0 1.2mm;height:3.7mm;line-height:3.7mm}'+
+      '.sm th.h{background:'+COL.salmon+';color:#fff}.sm th{background:#fff;color:#111}.sm td.b{font-weight:bold;text-align:left}'+
+      '.sg{width:100%;border-collapse:collapse;margin-top:2mm;font-size:'+(7.2*sf)+'px}.sg td{border:none;vertical-align:top;padding:0 2mm;width:50%;line-height:1.35}.sg .d{text-align:right}.sg .fait{width:100%;text-align:right}.sg .sp{height:8mm}';
+  }
+  function colgroup(){
+    var s='<colgroup><col style="width:2.2%"><col style="width:10.5%"><col style="width:21%">';
+    for(var i=0;i<25;i++) s+='<col style="width:2.45%">'; return s+'<col style="width:5.1%"></colgroup>';
+  }
+  function thead(){
+    var s='<thead><tr><th rowspan="2">N°</th><th rowspan="2">MATRICULE</th><th rowspan="2" style="text-align:left;padding-left:0.8mm">NOM ET PRÉNOMS</th>'+
+      '<th colspan="13">TABLEAU DES ÂGES</th><th colspan="3">SCOL. CLASSE</th><th colspan="9">SCOLARITÉ TOTAL</th><th rowspan="2">DATE DE<br>NAISSANCE</th></tr><tr>';
+    AGES.concat(SC,ST).forEach(function(a){ s+='<th>'+a+'</th>'; }); return s+'</tr></thead>';
+  }
+  function rowHtml(r){
+    var cA=r.sexe==='F'?COL.pink:COL.blue, t='<tr><td>'+r.n+'</td><td class="l">'+esc(r.mat)+'</td><td class="nm"><b>'+esc(r.nom)+'</b> '+esc(r.pre)+'</td>';
+    AGES.forEach(function(a){ t+=(r.age===a)?'<td style="background:'+cA+'"></td>':'<td></td>'; });
+    SC.forEach(function(k){ t+=(r.ac===k)?'<td style="background:'+COL.sc+'"></td>':'<td></td>'; });
+    ST.forEach(function(k){ t+=(r.at===k)?'<td style="background:'+COL.st+'"></td>':'<td></td>'; });
+    return t+'<td>'+esc(r.ddn)+'</td></tr>';
+  }
+  function tfoot(M){
+    var s='<tfoot><tr><th colspan="3">EFFECTIF TOTAL</th>';
+    AGES.forEach(function(a){ s+='<th>'+M.T.age[a]+'</th>'; }); SC.forEach(function(a){ s+='<th>'+M.T.ac[a]+'</th>'; }); ST.forEach(function(a){ s+='<th>'+M.T.at[a]+'</th>'; });
+    return s+'<th style="background:'+COL.grey+'">&nbsp;</th></tr></tfoot>';
+  }
+  function header(M,armo){
+    var H=M.H||{};
+    return '<table class="hd" data-pgh="1"><tr><td class="l"><b>MINISTÈRE DE L’ÉDUCATION NATIONALE, DE L’ALPHABÉTISATION ET DE L’ENSEIGNEMENT TECHNIQUE</b><br>'+
+      esc(H.drena||'DRENAET …')+'<br>'+esc(H.iepp||'IEPP …')+'<br><b>'+esc(H.ecole||'ÉCOLE')+'</b><br>Tél : '+(esc(H.tel)||'……………')+' &nbsp;&nbsp; Email : '+(esc(H.email)||'……………………')+'</td>'+
+      '<td class="r">'+(armo?'<img src="'+esc(armo)+'" alt="">':'')+'Année Scolaire : <b>'+esc(H.annee||'')+'</b><br>Code : <b>'+(esc(H.code)||'……')+'</b> &nbsp; Statut : <b>'+(esc(H.statut)||'Publique')+'</b></td></tr></table>'+
+      '<div class="ttl">TABLEAU RÉCAPITULATIF '+esc(M.cl)+'</div>';
+  }
+  function summary(M){
+    var T=M.G+M.F,rT=M.rG+M.rF,nG=M.G-M.rG,nF=M.F-M.rF,H=M.H||{};
+    var eff='<table><tr><th class="h" colspan="4">TABLEAU DES EFFECTIFS</th></tr><tr><th>DÉSIGNATIONS</th><th>GARÇONS</th><th>FILLES</th><th>TOTAL</th></tr>'+
+      '<tr><td class="b">EFFECTIFS</td><td>'+M.G+'</td><td>'+M.F+'</td><td><b>'+T+'</b></td></tr>'+
+      '<tr><td class="b">REDOUBLANT(E)S</td><td>'+M.rG+'</td><td>'+M.rF+'</td><td><b>'+rT+'</b></td></tr>'+
+      '<tr><td class="b">NON REDOUBLANT(E)S</td><td>'+nG+'</td><td>'+nF+'</td><td><b>'+(T-rT)+'</b></td></tr></table>';
+    function ar(l,o){ var s='<tr><td class="b">'+l+'</td>'; AGES.forEach(function(a){ s+='<td>'+o(a)+'</td>'; }); return s+'</tr>'; }
+    var ages='<table><tr><th class="h" colspan="14">TABLEAU DES ÂGES</th></tr><tr><th>DÉSIGNATIONS</th>'+AGES.map(function(a){ return '<th>'+a+'</th>'; }).join('')+'</tr>'+
+      ar('GARÇONS',function(a){ return M.ageG[a]; })+ar('FILLES',function(a){ return M.ageF[a]; })+ar('GARÇONS ET FILLES',function(a){ return M.T.age[a]; })+'</table>';
+    var sg='<table class="sg"><tr><td colspan="2" class="fait">Fait à '+(esc(H.lieu)||'……………………')+', le <b>'+esc(H.date||'')+'</b></td></tr>'+
+      '<tr><td><b>Le Maître de la classe</b> ('+esc(M.cl)+')<br><b>'+(esc(H.maitre)||'………………………………')+'</b><br><small>(Signature)</small><div class="sp"></div></td>'+
+      '<td class="d"><b>Le Directeur (trice) de l’</b>'+esc(H.ecole||'')+'<br><b>'+(esc(H.directeur)||'………………………………')+'</b><br><small>(Cachet et signature)</small><div class="sp"></div></td></tr></table>';
+    return '<div class="sm"><div>'+eff+'</div><div>'+ages+'</div></div>'+sg;
+  }
+  function build(M,armo,opt){
+    var pl=plan(M.rows.length,opt.fmt,opt.max), pages=[], idx=0;
+    for(var p=0;p<pl.P;p++){
+      var n=pl.counts[p], body='';
+      for(var i=0;i<n;i++) body+=rowHtml(M.rows[idx++]);
+      if(!M.rows.length&&p===0) body='<tr><td colspan="29" style="height:8mm">Aucun élève dans cette classe.</td></tr>';
+      var last=(p===pl.P-1);
+      pages.push('<div class="pg">'+(p===0?header(M,armo):'')+'<table class="t">'+colgroup()+thead()+'<tbody>'+body+'</tbody>'+(last?tfoot(M):'')+'</table>'+(last?summary(M):'')+'</div>');
+    }
+    return {html:pages.join(''),plan:pl,css:css(pl)};
+  }
+
+  /* ─── Fenêtre d'options (A4 / A3 · élèves par page) ─── */
+  function load(){ try{ var o=JSON.parse(localStorage.getItem(LS)||'{}'); return {fmt:o.fmt==='A3'?'A3':'A4',max:[40,50,60,70,80,100].indexOf(+o.max)>=0?+o.max:70}; }catch(e){ return {fmt:'A4',max:70}; } }
+  function save(o){ try{ localStorage.setItem(LS,JSON.stringify(o)); }catch(e){} }
+  function modelOf(scope){
+    var R=window.SYNR; if(!R||!R._model) return null;
+    return R._model(scope,(typeof affEleves==='function')?affEleves(scope):[]);
+  }
+  function armo(){ try{ if(typeof ARMOIRIE!=='undefined'&&ARMOIRIE) return ARMOIRIE; }catch(e){} try{ var i=document.querySelector('.synr-ent img'); if(i) return i.getAttribute('src'); }catch(e){} try{ var j=document.querySelector('img[src^="data:image/jpeg;base64,/9j/4AAQ"]'); if(j) return j.getAttribute('src'); }catch(e){} return ''; }
+  function openDoc(M,opt){
+    var b=build(M,armo(),opt);
+    var foot=['MENAET',M.H&&M.H.ecole,String(M.cl||'').replace(/^([A-Za-z]+)(\d)/,'$1 $2'),'Perroquet '+(window.PGNEP_VERSION||'3.2')].filter(Boolean).join(' / ').replace(/[\\"\n\r]/g,' ');
+    var w=window.open('','_blank'); if(!w){ alert('Autorisez les fenêtres pop-up pour imprimer / exporter en PDF.'); return; }
+    w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Tableau récapitulatif '+esc(M.cl)+'</title><style>'+b.css.replace('__FOOT__',function(){ return foot; })+'</style></head><body>'+b.html+
+      '<scr'+'ipt>window.onload=function(){setTimeout(function(){window.print();},500);}</scr'+'ipt></body></html>');
+    w.document.close();
+  }
+  function dialog(scope,kind){
+    var M=modelOf(scope); if(!M) return false;
+    var old=document.getElementById('pgrp-dlg'); if(old) old.remove();
+    var o=load(), n=M.rows.length, d=document.createElement('div'); d.id='pgrp-dlg';
+    d.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:2147482000;display:flex;align-items:center;justify-content:center;font-family:Arial,sans-serif';
+    d.innerHTML='<div style="background:#fff;border-radius:12px;padding:18px 20px;width:min(430px,92vw);box-shadow:0 10px 40px rgba(0,0,0,.35)">'+
+      '<div style="font-weight:800;font-size:16px;color:#055a2b;margin-bottom:10px">🖨️ Impression du tableau récapitulatif · '+esc(M.cl||'')+'</div>'+
+      '<div style="font-size:13px;margin-bottom:6px"><b>Format du papier</b></div>'+
+      '<label style="margin-right:14px"><input type="radio" name="pgrp-f" value="A4"> A4 paysage</label><label><input type="radio" name="pgrp-f" value="A3"> A3 paysage <span style="color:#64748b">(plus d’élèves, lignes plus grandes)</span></label>'+
+      '<div style="font-size:13px;margin:12px 0 6px"><b>Élèves par page (maximum)</b></div>'+
+      '<select id="pgrp-m" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px">'+[40,50,60,70,80,100].map(function(v){ return '<option value="'+v+'">'+v+'</option>'; }).join('')+'</select>'+
+      '<div id="pgrp-i" style="margin:12px 0;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:12.5px;line-height:1.45"></div>'+
+      '<div style="font-size:11.5px;color:#64748b;margin-bottom:12px">Le logiciel répartit les élèves au mieux sur le moins de pages possible et place les tableaux EFFECTIFS, ÂGES et les signatures sur la dernière page. '+(kind==='pdf'?'Pour un PDF : dans la fenêtre d’impression, choisir « Enregistrer au format PDF ».':'')+'</div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="pgrp-x" style="padding:8px 14px;border:1px solid #cbd5e1;background:#fff;border-radius:8px;cursor:pointer">Annuler</button>'+
+      '<button type="button" id="pgrp-ok" style="padding:8px 16px;border:0;background:#055a2b;color:#fff;border-radius:8px;font-weight:700;cursor:pointer">'+(kind==='pdf'?'📕 Générer':'🖨️ Imprimer')+'</button></div></div>';
+    document.body.appendChild(d);
+    function cur(){ var f=d.querySelector('input[name=pgrp-f]:checked'); return {fmt:f?f.value:'A4',max:+d.querySelector('#pgrp-m').value}; }
+    function info(){
+      var c=cur(), pl=plan(n,c.fmt,c.max), mx=Math.max.apply(null,pl.counts);
+      d.querySelector('#pgrp-i').innerHTML='<b>'+n+' élève(s)</b> → <b>'+pl.P+' page(s) '+c.fmt+'</b>'+(pl.P>1?' (environ '+mx+' élèves par page)':'')+' · hauteur de ligne '+pl.r.toFixed(1)+' mm'+(pl.r<2.8?'<br><span style="color:#b45309">Texte très petit : l’A3 est conseillé pour cet effectif.</span>':'');
+    }
+    [].forEach.call(d.querySelectorAll('input[name=pgrp-f]'),function(x){ x.checked=(x.value===o.fmt); x.onchange=info; });
+    d.querySelector('#pgrp-m').value=String(o.max); d.querySelector('#pgrp-m').onchange=info; info();
+    d.querySelector('#pgrp-x').onclick=function(){ d.remove(); };
+    d.addEventListener('click',function(e){ if(e.target===d) d.remove(); });
+    d.querySelector('#pgrp-ok').onclick=function(){ var c=cur(); save(c); d.remove(); openDoc(M,c); };
+    return true;
+  }
+
+  function install(){
+    var R=window.SYNR; if(!R||!R.exp||R.exp.__pgrp) return;
+    var o=R.exp;
+    R.exp=function(kind,scope){
+      if(kind==='print'||kind==='pdf'){ try{ if(dialog(scope,kind)) return; }catch(e){ try{ console.warn('[pgnep-recap-print]',e); }catch(_){} } }
+      return o.apply(this,arguments);
+    };
+    R.exp.__pgrp=true;
+  }
+  window.PGRP={plan:plan,build:build,dialog:dialog,install:install,FMT:FMT};
+  install(); setTimeout(install,1500); setInterval(install,2000);
+})();
+</script>
+<script id="pgnep-remonter">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-remonter] — Flèche « ⬆ Haut de page » : apparaît en bas à droite dès
+   qu'on a fait défiler une page longue et ramène en douceur à l'en-tête.
+   Aucune donnée n'est lue ni modifiée ; invisible à l'impression.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+  'use strict';
+  if(window.__pgnepRemonter) return; window.__pgnepRemonter=true;
+  var SEUIL=320, cible=null, btn=null, t=null;
+  function css(){
+    if(document.getElementById('pgnep-remonter-css')) return;
+    var s=document.createElement('style'); s.id='pgnep-remonter-css';
+    s.textContent='#pg-top-btn{position:fixed;right:18px;bottom:128px;z-index:9998;width:44px;height:44px;border-radius:50%;border:0;background:#F77F00;color:#fff;font-size:22px;line-height:44px;text-align:center;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.28);opacity:0;pointer-events:none;transform:translateY(10px);transition:opacity .2s,transform .2s}'+
+      '#pg-top-btn.on{opacity:.95;pointer-events:auto;transform:none}#pg-top-btn:hover{opacity:1;background:#e06f00}@media print{#pg-top-btn{display:none!important}}';
+    document.head.appendChild(s);
+  }
+  function make(){
+    if(btn&&document.body.contains(btn)) return btn;
+    css(); btn=document.createElement('button'); btn.id='pg-top-btn'; btn.type='button';
+    btn.title='Remonter en haut de la page'; btn.setAttribute('aria-label','Remonter en haut de la page'); btn.textContent='⬆';
+    btn.onclick=function(){
+      var c=cible||document.scrollingElement||document.documentElement;
+      try{ c.scrollTo({top:0,behavior:'smooth'}); }catch(e){ c.scrollTop=0; }
+      try{ if(c!==document.scrollingElement){ window.scrollTo({top:0,behavior:'smooth'}); } }catch(e){}
+    };
+    document.body.appendChild(btn); return btn;
+  }
+  function top(el){ return el===document||el===window?(window.pageYOffset||document.documentElement.scrollTop||0):(el.scrollTop||0); }
+  function maj(){
+    var b=make(), y=top(cible||document);
+    b.classList.toggle('on',y>SEUIL);
+  }
+  /* la page défile le plus souvent dans la fenêtre ; on suit aussi un grand conteneur qui défile (hors fenêtres modales) */
+  document.addEventListener('scroll',function(e){
+    var el=e.target;
+    if(el===document||el===window||el===document.documentElement||el===document.body){ cible=document.scrollingElement||document.documentElement; }
+    else if(el&&el.nodeType===1){
+      if(el.closest&&el.closest('.modal,.modal-overlay,[role=dialog],#pgrp-dlg,.pgb-mb,.pcm-md,textarea')) return;
+      if(el.clientHeight<window.innerHeight*0.55||el.scrollHeight<el.clientHeight*1.5) return;
+      cible=el;
+    } else return;
+    if(t) return; t=setTimeout(function(){ t=null; maj(); },60);
+  },true);
+  window.addEventListener('resize',function(){ setTimeout(maj,100); });
+  /* changement de page : on repart d'un défilement neutre */
+  document.addEventListener('click',function(){ setTimeout(maj,350); },true);
+  make(); maj();
+  window.PGTOP={maj:maj,seuil:SEUIL};
+})();
+</script>
+<script id="pgnep-flottants-compacts">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-flottants-compacts] — Réduit les boutons flottants du bas de l'écran
+   (🔧 Rattacher mes élèves · 🔎 Retrouver un adjoint · ⬆ haut de page) en
+   petites pastilles rondes dans le coin droit, pour mieux voir la page.
+   Le nom complet s'affiche au survol (infobulle). Aucune fonction n'est
+   modifiée : seul l'aspect change. Invisible à l'impression.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+  'use strict';
+  if(document.getElementById('pgnep-flottants-compacts-css')) return;
+  var s=document.createElement('style'); s.id='pgnep-flottants-compacts-css';
+  s.textContent=
+   '#pg-norm-btn,#pg-retrouver-adjoint-btn,#pg-top-btn{width:30px!important;height:30px!important;min-width:0!important;padding:0!important;border-radius:50%!important;right:8px!important;'+
+     'display:flex!important;align-items:center;justify-content:center;font-size:0!important;line-height:1!important;opacity:.6;box-shadow:0 2px 6px rgba(0,0,0,.25)!important;transition:opacity .15s,transform .15s}'+
+   '#pg-norm-btn::before{content:"🔧";font-size:14px}#pg-retrouver-adjoint-btn::before{content:"🔎";font-size:14px}#pg-top-btn::before{content:"⬆";font-size:15px;font-weight:700}'+
+   '#pg-norm-btn{bottom:8px!important}#pg-retrouver-adjoint-btn{bottom:44px!important}#pg-top-btn{bottom:80px!important}'+
+   '#pg-norm-btn:hover,#pg-retrouver-adjoint-btn:hover,#pg-top-btn.on:hover{opacity:1!important;transform:scale(1.12)}'+
+   '#pg-top-btn.on{opacity:.75!important}@media print{#pg-norm-btn,#pg-retrouver-adjoint-btn,#pg-top-btn{display:none!important}}';
+  document.head.appendChild(s);
+  /* infobulles (nom complet) */
+  var T={'pg-norm-btn':'Rattacher mes élèves à mon école','pg-retrouver-adjoint-btn':'Retrouver un adjoint','pg-top-btn':'Remonter en haut de la page'};
+  function titres(){ Object.keys(T).forEach(function(id){ var b=document.getElementById(id); if(b&&!b.title){ b.title=T[id]; b.setAttribute('aria-label',T[id]); } }); }
+  titres(); setInterval(titres,2000);
 })();
 </script>
 <script id="pgnep-messagerie">
