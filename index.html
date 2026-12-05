@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.03.24">
+<meta name="pgnep-build" content="2026.12.05.25">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -33905,6 +33905,480 @@ body .sidebar .user-role{color:rgba(255,255,255,.62);}
   }
   fix(); pieds(); setInterval(function(){ fix(); pieds(); },1500);
   try{ document.addEventListener('DOMContentLoaded',fix); }catch(e){}
+})();
+</script>
+<script id="pgnep-affectations">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-affectations] — PERROQUET 3.2 · GROUPES SCOLAIRES (DEV)
+   Enseignants multi-classes, classes accueillies sur un même site, listes /
+   impression / export séparés par classe et par école d'origine.
+
+   100 % ADDITIF — aucune fonction historique supprimée ni réécrite :
+   • nouveau champ facultatif « affectations » sur le profil enseignant :
+       [{ id, ecole_id (école d'origine), classe, nom_classe?, ecole_accueil_id }]
+     les champs historiques (structure_type, structure_val, ecole_val, org_*)
+     ne sont JAMAIS modifiés ;
+   • un compte sans « affectations » se comporte exactement comme avant ;
+   • l'école et la classe d'origine d'un élève ne changent jamais (aucun
+     transfert automatique vers l'école d'accueil) ;
+   • les droits sont contrôlés DANS les fonctions de données (PGAFF.add /
+     update / remove / groupEleves), pas seulement par l'affichage des boutons.
+   Retirer ce bloc ramène l'application à l'état précédent (les affectations
+   déjà saisies restent stockées sur les comptes, inactives).
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGAFF) return;
+var LV=['CP1','CP2','CE1','CE2','CM1','CM2'];
+
+/* ───────── utilitaires ───────── */
+function ev(n){ try{ return (0,eval)(n); }catch(e){ return undefined; } }
+function DBo(){ return ev('typeof DB!=="undefined"?DB:null')||{users:[],ecoles:[],eleves:[],notes:[]}; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function rid(v){ try{ return (typeof resolveEcoleId==='function')?resolveEcoleId(v):v; }catch(e){ return v; } }
+function cu(){ try{ return (typeof getCurrentUserData==='function')?getCurrentUserData():null; }catch(e){ return null; } }
+function isTeacher(u){ return !!u&&(u.role==='instituteur'||u.role==='benevole'); }
+function isSA(u){ return !!u&&(u.role==='admin'||u.login==='diomande'); }
+function notif(m,t){ try{ if(typeof showNotif==='function') showNotif(m,t||'info'); else alert(m); }catch(e){} }
+function ecoleById(id){ var E=DBo().ecoles||[]; id=rid(id); return E.filter(function(e){ return e.id===id; })[0]||null; }
+function ecoleNom(id){ var e=ecoleById(id); return e?e.nom:(id||'—'); }
+function wrap(name,mk){
+  var o=window[name]; if(typeof o!=='function'||o.__pgaff) return false;
+  var w=mk(o); w.__pgaff=1; window[name]=w;
+  try{ (0,eval)(name+'=window.'+name); }catch(e){}
+  return true;
+}
+
+/* ───────── modèle : affectations & groupes ───────── */
+function affs(u){
+  if(!u||!Array.isArray(u.affectations)) return [];
+  return u.affectations.filter(function(a){ return a&&a.ecole_id&&a.classe; });
+}
+function sameGroup(a,b){ return rid(a.ecole_id)===rid(b.ecole_id)&&a.classe===b.classe; }
+/* groupes gérés par un enseignant : sa classe historique (+ niveaux jumelés) puis ses affectations */
+function groupsOfTeacher(u){
+  var out=[],seen={};
+  function push(g){ var k=rid(g.ecole_id)+'|'+g.classe; if(seen[k]) return; seen[k]=1; out.push(g); }
+  if(isTeacher(u)&&u.ecole_val){
+    var lv=(window.PGNEP_ORG&&window.PGNEP_ORG.levels)?window.PGNEP_ORG.levels(u):(u.structure_val?[u.structure_val]:[]);
+    lv.forEach(function(c){ if(c) push({ecole_id:rid(u.ecole_val),classe:c,nom_classe:u.nom_classe||'',accueil:rid(u.ecole_val),legacy:true,login:u.login}); });
+  }
+  affs(u).forEach(function(a){ push({ecole_id:rid(a.ecole_id),classe:a.classe,nom_classe:a.nom_classe||'',accueil:rid(a.ecole_accueil_id||a.ecole_id),legacy:false,affId:a.id,login:u.login}); });
+  return out;
+}
+function elevesOfGroup(g){
+  var id=rid(g.ecole_id);
+  return (DBo().eleves||[]).filter(function(e){ return e.ecole_id===id&&e.classe===g.classe; });
+}
+function sortEl(list){
+  return list.slice().sort(function(a,b){ return String(a.nom||'').localeCompare(String(b.nom||''),'fr')||String(a.prenoms||'').localeCompare(String(b.prenoms||''),'fr'); });
+}
+
+/* ───────── droits (vérifiés dans les fonctions de données) ───────── */
+function scopeIds(){ var r={}; try{ (getScopeEcoles()||[]).forEach(function(e){ r[e.id]=1; }); }catch(e){} return r; }
+function myEcole(u){ return rid(u.structure_val); }
+function teachersInScope(){
+  var u=cu(); if(!u) return [];
+  var base=[]; try{ base=getScopeUsers()||[]; }catch(e){}
+  var list=base.filter(isTeacher);
+  if(u.role==='directeur'){ /* + enseignants d'autres écoles qui gèrent une classe accueillie ici (lecture) */
+    var me=myEcole(u),have={}; list.forEach(function(t){ have[t.login]=1; });
+    DBo().users.forEach(function(t){ if(isTeacher(t)&&!have[t.login]&&affs(t).some(function(a){ return rid(a.ecole_accueil_id||a.ecole_id)===me||rid(a.ecole_id)===me; })) list.push(t); });
+  }
+  return list;
+}
+/* l'utilisateur courant peut-il GÉRER (ajouter/modifier/retirer) cette affectation sur ce compte ? → '' si oui, sinon motif */
+function checkManage(actor,target,a){
+  if(!actor) return 'Session non ouverte.';
+  if(!target||!isTeacher(target)) return 'Le compte cible doit être un instituteur ou un bénévole.';
+  var ecO=ecoleById(a.ecole_id),ecA=ecoleById(a.ecole_accueil_id||a.ecole_id);
+  if(!ecO) return 'École d’origine introuvable.';
+  if(!ecA) return 'École d’accueil introuvable.';
+  if(LV.indexOf(a.classe)<0) return 'Classe invalide (CP1 à CM2).';
+  if(isSA(actor)) return '';
+  if(actor.role==='correspondant'){
+    var ids=scopeIds();
+    if(!ids[ecO.id]||!ids[ecA.id]) return 'Les deux écoles doivent relever de votre circonscription.';
+    var inS=false; try{ inS=(getScopeUsers()||[]).some(function(x){ return x.login===target.login; }); }catch(e){}
+    return inS?'':'Ce compte n’est pas dans votre périmètre.';
+  }
+  if(actor.role==='directeur'){
+    var me=myEcole(actor);
+    if(rid(target.ecole_val)!==me) return 'Vous ne pouvez gérer que les enseignants de votre école.';
+    if(ecA.id!==me&&ecO.id!==me) return 'L’école d’origine ou l’école d’accueil doit être la vôtre.';
+    var mine=ecoleById(me);
+    if(mine&&mine.iepp){ if((ecO.iepp||'')!==mine.iepp||(ecA.iepp||'')!==mine.iepp) return 'Les écoles doivent appartenir à votre IEPP.'; }
+    return '';
+  }
+  return 'Droit insuffisant : seuls le Super Administrateur, les Correspondants et les Directeurs gèrent les affectations.';
+}
+/* l'utilisateur courant peut-il VOIR les élèves de ce groupe ? */
+function canViewGroup(actor,g){
+  if(!actor) return false;
+  if(['admin','cabinet','lecteur'].indexOf(actor.role)>=0||actor.login==='diomande') return true;
+  var o=rid(g.ecole_id),a=rid(g.accueil||g.ecole_id);
+  if(isTeacher(actor)) return groupsOfTeacher(actor).some(function(x){ return x.classe===g.classe&&rid(x.ecole_id)===o; });
+  if(actor.role==='directeur'){ var me=myEcole(actor); return o===me||a===me; }
+  if(['coordinateur','correspondant','cppp'].indexOf(actor.role)>=0){ return !!scopeIds()[o]; }
+  return false;
+}
+function groupEleves(g){ var u=cu(); if(!canViewGroup(u,g)) return []; return elevesOfGroup(g); }
+
+/* ───────── persistance (stockage local + Firebase/Supabase via les mécanismes existants) ───────── */
+function persist(u){
+  try{ if(typeof save==='function') save('users'); }catch(e){}
+  try{ if(window._firebaseReady&&window._fb) window._fb.set('users',u.login,u).catch(function(){}); }catch(e){}
+}
+function logAff(u,action,a,actor){
+  if(!Array.isArray(u.affectations_hist)) u.affectations_hist=[];
+  u.affectations_hist.push({date:new Date().toISOString(),par:(actor&&actor.login)||'',action:action,aff:JSON.parse(JSON.stringify(a))});
+  if(u.affectations_hist.length>100) u.affectations_hist=u.affectations_hist.slice(-100);
+}
+function newId(){ return 'af'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+function normAff(a){
+  var o=rid(a.ecole_id),h=rid(a.ecole_accueil_id||a.ecole_id);
+  return {id:a.id||newId(),ecole_id:o,classe:a.classe,nom_classe:String(a.nom_classe||'').trim(),ecole_accueil_id:h};
+}
+function userBy(login){ return DBo().users.filter(function(u){ return u.login===login; })[0]||null; }
+
+function add(login,a){
+  var actor=cu(),t=userBy(login),n=normAff(a||{}),err=checkManage(actor,t,n);
+  if(err) return {ok:false,error:err};
+  var cur=affs(t);
+  if(cur.some(function(x){ return sameGroup(x,n); })) return {ok:false,error:'Cette classe de cette école est déjà affectée à ce compte.'};
+  if(!Array.isArray(t.affectations)) t.affectations=[];
+  t.affectations.push(n); logAff(t,'ajout',n,actor); persist(t);
+  return {ok:true,aff:n};
+}
+function update(login,affId,patch){
+  var actor=cu(),t=userBy(login); if(!t) return {ok:false,error:'Compte introuvable.'};
+  var i=(t.affectations||[]).findIndex(function(x){ return x.id===affId; });
+  if(i<0) return {ok:false,error:'Affectation introuvable.'};
+  var old=t.affectations[i];
+  var n=normAff(Object.assign({},old,patch||{},{id:old.id}));
+  var err=checkManage(actor,t,old)||checkManage(actor,t,n);
+  if(err) return {ok:false,error:err};
+  if(t.affectations.some(function(x,j){ return j!==i&&sameGroup(x,n); })) return {ok:false,error:'Cette classe de cette école est déjà affectée à ce compte.'};
+  t.affectations[i]=n; logAff(t,'modification',n,actor); persist(t);
+  return {ok:true,aff:n};
+}
+function remove(login,affId){
+  var actor=cu(),t=userBy(login); if(!t) return {ok:false,error:'Compte introuvable.'};
+  var i=(t.affectations||[]).findIndex(function(x){ return x.id===affId; });
+  if(i<0) return {ok:false,error:'Affectation introuvable.'};
+  var old=t.affectations[i],err=checkManage(actor,t,old);
+  if(err) return {ok:false,error:err};
+  t.affectations.splice(i,1); logAff(t,'retrait',old,actor); persist(t);
+  return {ok:true};
+}
+
+/* ───────── 1) Portée des élèves : classe historique + classes affectées ───────── */
+function wrapScope(){
+  wrap('getScopeEleves',function(o){ return function(){
+    var base=o.apply(this,arguments),u=cu();
+    if(!u||!isTeacher(u)||!affs(u).length) return base;
+    var seen={},out=base.slice(); base.forEach(function(e){ seen[e.id]=1; });
+    var A=affs(u);
+    (DBo().eleves||[]).forEach(function(e){ if(!seen[e.id]&&A.some(function(a){ return e.ecole_id===rid(a.ecole_id)&&e.classe===a.classe; })) out.push(e); });
+    return out;
+  }; });
+  wrap('canDeleteEleveRecord',function(o){ return function(e){
+    var r=o.apply(this,arguments); if(r) return r;
+    var u=cu();
+    if(u&&isTeacher(u)&&affs(u).length&&typeof canDelete==='function'&&canDelete()) return affs(u).some(function(a){ return e&&e.ecole_id===rid(a.ecole_id)&&e.classe===a.classe; });
+    return r;
+  }; });
+  wrap('deleteNote',function(o){ return function(id){
+    var u=cu(),note=null;
+    if(u&&isTeacher(u)&&affs(u).length){
+      note=(DBo().notes||[]).filter(function(n){ return n.id===id; })[0];
+      var el=note&&(DBo().eleves||[]).filter(function(e){ return e.id===note.eleve_id; })[0];
+      if(el&&affs(u).some(function(a){ return el.ecole_id===rid(a.ecole_id)&&el.classe===a.classe; })&&note.classe!==u.structure_val){
+        var keep=u.structure_val; u.structure_val=note.classe;
+        try{ return o.apply(this,arguments); } finally{ u.structure_val=keep; }
+      }
+    }
+    return o.apply(this,arguments);
+  }; });
+}
+
+/* ───────── 2) Fiche élève : choix de la classe affectée (création) ; origine jamais modifiée (édition) ───────── */
+function ensureAffField(){
+  var modal=document.getElementById('modal-eleve'); if(!modal) return null;
+  var f=document.getElementById('e-aff'); if(f) return f;
+  var grid=modal.querySelector('.form-grid'); if(!grid) return null;
+  var d=document.createElement('div'); d.className='form-group'; d.id='fg-e-aff'; d.style.display='none';
+  d.innerHTML='<label class="form-field"><label>Classe affectée (école d’origine · classe)</label><select id="e-aff" class="filter-select" style="width:100%;padding:9px;"></select></label>';
+  grid.appendChild(d); return document.getElementById('e-aff');
+}
+function prepAff(editing){
+  var u=cu(),s=ensureAffField(),box=document.getElementById('fg-e-aff'); if(!s||!box) return;
+  var on=u&&isTeacher(u)&&affs(u).length>0&&!editing;
+  box.style.display=on?'':'none';
+  if(!on){ s.innerHTML=''; return; }
+  s.innerHTML=groupsOfTeacher(u).map(function(g,i){ return '<option value="'+i+'">'+esc(ecoleNom(g.ecole_id))+' · '+esc(g.classe)+(g.nom_classe?' ('+esc(g.nom_classe)+')':'')+'</option>'; }).join('');
+}
+function wrapEleve(){
+  wrap('openAddEleve',function(o){ return function(){ var x=o.apply(this,arguments); try{ prepAff(false); }catch(e){} return x; }; });
+  wrap('editEleve',function(o){ return function(){ var x=o.apply(this,arguments); try{ prepAff(true); }catch(e){} return x; }; });
+  wrap('saveEleve',function(o){ return function(){
+    var u=cu();
+    if(!(u&&isTeacher(u)&&affs(u).length)) return o.apply(this,arguments);
+    var idx=null; try{ idx=editingEleveIdx; }catch(e){}
+    var orig=(idx!==null&&idx!==undefined)?JSON.parse(JSON.stringify(DBo().eleves[idx]||null)):null;
+    if(orig){ /* contrôle des droits dans la fonction de données */
+      var ok=(getScopeEleves()||[]).some(function(e){ return e.id===orig.id; });
+      if(!ok){ notif('🔒 Cet élève n’appartient pas à vos classes.','error'); return; }
+    }
+    var sel=document.getElementById('e-aff'),box=document.getElementById('fg-e-aff');
+    var grp=(!orig&&sel&&box&&box.style.display!=='none')?groupsOfTeacher(u)[parseInt(sel.value,10)]:null;
+    var before=DBo().eleves.length, x=o.apply(this,arguments);
+    try{
+      var m=document.getElementById('modal-eleve'); if(m&&m.classList.contains('active')) return x; /* validation refusée */
+      var rec=orig?DBo().eleves[idx]:(DBo().eleves.length>before?DBo().eleves[0]:null); if(!rec) return x;
+      var ch=false;
+      if(orig){ if(rec.ecole_id!==orig.ecole_id||rec.classe!==orig.classe){ rec.ecole_id=orig.ecole_id; rec.classe=orig.classe; ch=true; } } /* origine intangible */
+      else if(grp&&(rec.ecole_id!==rid(grp.ecole_id)||rec.classe!==grp.classe)){ rec.ecole_id=rid(grp.ecole_id); rec.classe=grp.classe; ch=true; }
+      if(ch){
+        if(typeof save==='function') save('eleves');
+        try{ if(window._firebaseReady&&window._fb) window._fb.set('eleves',rec.id,rec).catch(function(){}); }catch(e){}
+        try{ if(typeof renderEleves==='function') renderEleves(); }catch(e){}
+      }
+    }catch(er){ console.error('[PGAFF]',er); }
+    return x;
+  }; });
+}
+
+/* ───────── 3) Impression & export par classe / global ───────── */
+var COLS=['N°','École d’origine','Classe d’origine','École d’accueil','Nom','Prénoms','Matricule','Sexe','Date de naissance','Lieu de naissance'];
+function rowsOf(g,els){
+  return sortEl(els).map(function(e,i){ return [i+1,ecoleNom(g.ecole_id),g.classe+(g.nom_classe?' ('+g.nom_classe+')':''),ecoleNom(g.accueil||g.ecole_id),e.nom||'',e.prenoms||'',e.matricule||'',e.sexe||'',e.ddn||'',e.lieu||'']; });
+}
+function title(g){ return ecoleNom(g.ecole_id)+' — '+g.classe+(g.nom_classe?' ('+g.nom_classe+')':''); }
+function fname(s){ return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,60)||'classe'; }
+function dl(blob,name){
+  var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; a.style.display='none';
+  document.body.appendChild(a); a.click(); setTimeout(function(){ try{ document.body.removeChild(a); URL.revokeObjectURL(a.href); }catch(e){} },1500);
+}
+function csv(rows){ return '﻿'+[COLS].concat(rows).map(function(r){ return r.map(function(c){ return '"'+String(c==null?'':c).replace(/"/g,'""')+'"'; }).join(';'); }).join('\r\n'); }
+function exportCSV(g){
+  var els=groupEleves(g); if(!els.length){ notif('Aucun élève à exporter (ou accès non autorisé).','info'); return false; }
+  dl(new Blob([csv(rowsOf(g,els))],{type:'text/csv;charset=utf-8'}),'liste_'+fname(title(g))+'.csv'); return true;
+}
+function sheetName(s,used){ var n=String(s).replace(/[\\\/\?\*\[\]:]/g,' ').slice(0,28).trim()||'Classe',k=n,i=2; while(used[k]){ k=n.slice(0,26)+' '+i++; } used[k]=1; return k; }
+function exportXLSX(g){
+  var els=groupEleves(g); if(!els.length){ notif('Aucun élève à exporter (ou accès non autorisé).','info'); return false; }
+  if(typeof XLSX==='undefined') return exportCSV(g);
+  var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([COLS].concat(rowsOf(g,els))),sheetName(g.classe+' '+ecoleNom(g.ecole_id),{}));
+  XLSX.writeFile(wb,'liste_'+fname(title(g))+'.xlsx'); return true;
+}
+function exportGlobal(groups){
+  var all=[],used={},n=0;
+  var parts=groups.map(function(g){ var els=groupEleves(g); return {g:g,rows:rowsOf(g,els)}; }).filter(function(p){ return p.rows.length; });
+  if(!parts.length){ notif('Aucun élève à exporter.','info'); return false; }
+  parts.forEach(function(p){ p.rows.forEach(function(r){ var c=r.slice(); c[0]=++n; all.push(c); }); });
+  if(typeof XLSX==='undefined'){ dl(new Blob([csv(all)],{type:'text/csv;charset=utf-8'}),'listes_toutes_classes.csv'); return true; }
+  var wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([COLS].concat(all)),sheetName('GLOBAL',used));
+  parts.forEach(function(p){ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([COLS].concat(p.rows)),sheetName(p.g.classe+' '+ecoleNom(p.g.ecole_id),used)); });
+  XLSX.writeFile(wb,'listes_toutes_classes.xlsx'); return true;
+}
+function docFor(groups){
+  var an=ev('typeof ANNEE_SCOLAIRE!=="undefined"?ANNEE_SCOLAIRE:""')||'';
+  var css='<style>body{font-family:Arial,sans-serif;font-size:11px;margin:12mm}h2{font-size:14px;margin:6px 0}table.l{width:100%;border-collapse:collapse;margin-top:6px}table.l th,table.l td{border:1px solid #444;padding:3px 5px;text-align:left}table.l th{background:#e8eef7}.sec{page-break-after:always}.sec:last-child{page-break-after:auto}.meta{margin:2px 0 6px;color:#333}@media print{@page{size:A4 portrait;margin:10mm}}</style>';
+  var body=groups.map(function(g){
+    var els=sortEl(groupEleves(g)); if(!els.length) return '';
+    var ec=ecoleById(g.ecole_id)||{},hdr='';
+    try{ if(window.PGHDR&&window.PGHDR.block) hdr=window.PGHDR.block(ec.drena||'',ec.iepp||'',an,{css:true}); }catch(e){}
+    var rows=els.map(function(e,i){ return '<tr><td>'+(i+1)+'</td><td>'+esc(e.nom)+'</td><td>'+esc(e.prenoms)+'</td><td>'+esc(e.matricule)+'</td><td>'+esc(e.sexe)+'</td><td>'+esc(e.ddn)+'</td></tr>'; }).join('');
+    return '<div class="sec">'+hdr+'<h2>LISTE DES ÉLÈVES — '+esc(g.classe)+(g.nom_classe?' ('+esc(g.nom_classe)+')':'')+'</h2>'+
+      '<div class="meta"><b>École d’origine :</b> '+esc(ecoleNom(g.ecole_id))+' &nbsp;·&nbsp; <b>École d’accueil :</b> '+esc(ecoleNom(g.accueil||g.ecole_id))+' &nbsp;·&nbsp; <b>Effectif :</b> '+els.length+(an?' &nbsp;·&nbsp; Année scolaire '+esc(an):'')+'</div>'+
+      '<table class="l"><thead><tr><th>N°</th><th>Nom</th><th>Prénoms</th><th>Matricule</th><th>Sexe</th><th>Date de naissance</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+  }).join('');
+  return body?'<!DOCTYPE html><html><head><meta charset="utf-8"><title>Listes par classe</title>'+css+'</head><body>'+body+'</body></html>':'';
+}
+function printGroups(groups){
+  var html=docFor(groups); if(!html){ notif('Aucun élève à imprimer (ou accès non autorisé).','info'); return false; }
+  var w=window.open('','_blank'); if(!w){ notif('Autorisez les fenêtres pour imprimer.','error'); return false; }
+  w.document.open(); w.document.write(html); w.document.close();
+  setTimeout(function(){ try{ w.focus(); w.print(); }catch(e){} },500);
+  return true;
+}
+
+/* ───────── 4) Interface : fenêtre « Listes par classe » ───────── */
+var VIEW=[];
+function groupsForViewer(){
+  var u=cu(); if(!u) return [];
+  var out=[],seen={};
+  function push(g){ var k=rid(g.ecole_id)+'|'+g.classe+'|'+rid(g.accueil||g.ecole_id); if(seen[k]){ if(g.login&&seen[k].tl.indexOf(g.login)<0) seen[k].tl.push(g.login); return; } g.tl=g.login?[g.login]:[]; seen[k]=g; if(canViewGroup(u,g)) out.push(g); }
+  if(isTeacher(u)){ groupsOfTeacher(u).forEach(push); }
+  else teachersInScope().forEach(function(t){ affs(t).forEach(function(a){ push({ecole_id:rid(a.ecole_id),classe:a.classe,nom_classe:a.nom_classe||'',accueil:rid(a.ecole_accueil_id||a.ecole_id),login:t.login,affId:a.id}); }); });
+  out.sort(function(a,b){ return (ecoleNom(a.accueil)+ecoleNom(a.ecole_id)+a.classe).localeCompare(ecoleNom(b.accueil)+ecoleNom(b.ecole_id)+b.classe,'fr'); });
+  return out;
+}
+function teacherNames(g){ return (g.tl||[]).map(function(l){ var t=userBy(l); return t?t.nom:l; }).join(', '); }
+function openGroups(){
+  VIEW=groupsForViewer();
+  var old=document.getElementById('pgaff-groups'); if(old) old.remove();
+  var d=document.createElement('div'); d.id='pgaff-groups';
+  d.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99990;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:20px 10px;';
+  var h='<div style="background:#fff;border-radius:12px;max-width:980px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.3);">'+
+    '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid #E2E8F0;"><h3 style="margin:0;flex:1;font-size:16px;">📋 Listes par classe et école d’origine</h3>'+
+    '<button class="btn btn-secondary btn-sm" data-pgaff="print-all">🖨 Tout imprimer (1 page par classe)</button>'+
+    '<button class="btn btn-secondary btn-sm" data-pgaff="xls-all">📊 Export global (Excel)</button>'+
+    '<button class="btn btn-secondary btn-sm" data-pgaff="close">✖ Fermer</button></div><div style="padding:12px 16px;">';
+  if(!VIEW.length) h+='<p style="color:#64748B;">Aucune classe affectée dans votre périmètre.</p>';
+  VIEW.forEach(function(g,i){
+    var els=sortEl(groupEleves(g)),hosted=rid(g.ecole_id)!==rid(g.accueil);
+    h+='<details style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:8px;"'+(VIEW.length<=3?' open':'')+'><summary style="cursor:pointer;padding:9px 12px;font-weight:600;">'+esc(ecoleNom(g.ecole_id))+' · '+esc(g.classe)+(g.nom_classe?' ('+esc(g.nom_classe)+')':'')+
+      ' <span class="badge '+(hosted?'badge-orange':'badge-vert')+'" style="font-size:10px;">'+(hosted?'accueillie à '+esc(ecoleNom(g.accueil)):'sur son site')+'</span> <span style="color:#64748B;font-weight:400;">· '+els.length+' élève(s)'+(teacherNames(g)?' · '+esc(teacherNames(g)):'')+'</span></summary>'+
+      '<div style="padding:8px 12px;"><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;"><button class="btn btn-secondary btn-sm" data-pgaff="print" data-i="'+i+'">🖨 Imprimer</button><button class="btn btn-secondary btn-sm" data-pgaff="xls" data-i="'+i+'">📊 Excel</button><button class="btn btn-secondary btn-sm" data-pgaff="csv" data-i="'+i+'">⬇ CSV</button></div>'+
+      '<div style="overflow:auto;max-height:260px;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="background:#F1F5F9;"><th style="text-align:left;padding:4px 6px;">N°</th><th style="text-align:left;padding:4px 6px;">Nom</th><th style="text-align:left;padding:4px 6px;">Prénoms</th><th style="text-align:left;padding:4px 6px;">Matricule</th><th style="text-align:left;padding:4px 6px;">Sexe</th></tr></thead><tbody>'+
+      (els.length?els.map(function(e,k){ return '<tr><td style="padding:3px 6px;">'+(k+1)+'</td><td style="padding:3px 6px;">'+esc(e.nom)+'</td><td style="padding:3px 6px;">'+esc(e.prenoms)+'</td><td style="padding:3px 6px;">'+esc(e.matricule)+'</td><td style="padding:3px 6px;">'+esc(e.sexe)+'</td></tr>'; }).join(''):'<tr><td colspan="5" style="padding:8px;color:#64748B;">Aucun élève dans cette classe.</td></tr>')+'</tbody></table></div></div></details>';
+  });
+  h+='</div></div>';
+  d.innerHTML=h; document.body.appendChild(d);
+  d.addEventListener('click',function(ev2){
+    var b=ev2.target.closest('[data-pgaff]'); if(!b){ if(ev2.target===d) d.remove(); return; }
+    var a=b.getAttribute('data-pgaff'),g=VIEW[parseInt(b.getAttribute('data-i'),10)];
+    if(a==='close') d.remove();
+    else if(a==='print-all') printGroups(VIEW);
+    else if(a==='xls-all') exportGlobal(VIEW);
+    else if(a==='print'&&g) printGroups([g]);
+    else if(a==='xls'&&g) exportXLSX(g);
+    else if(a==='csv'&&g) exportCSV(g);
+  });
+}
+
+/* ───────── 5) Interface : gestion des affectations (Super Admin, Correspondant, Directeur) ───────── */
+function canUsePanel(u){ return !!u&&(isSA(u)||u.role==='correspondant'||u.role==='directeur'); }
+function allowedSchools(u){
+  var E=DBo().ecoles||[];
+  if(isSA(u)) return E;
+  if(u.role==='correspondant'){ var ids=scopeIds(); return E.filter(function(e){ return ids[e.id]; }); }
+  if(u.role==='directeur'){ var me=ecoleById(myEcole(u)); return me?E.filter(function(e){ return e.id===me.id||(me.iepp&&e.iepp===me.iepp); }):[]; }
+  return [];
+}
+function ensurePanel(){
+  var page=document.getElementById('page-comptes'); if(!page) return null;
+  var c=document.getElementById('card-affectations'); if(c) return c;
+  c=document.createElement('div'); c.id='card-affectations'; c.className='card'; c.style.display='none';
+  c.innerHTML='<div class="card-header"><h3>🧩 Classes affectées &amp; classes accueillies</h3><div class="card-actions" style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-secondary btn-sm" data-pgaff="groups">📋 Listes par classe</button></div></div>'+
+    '<div style="padding:8px 16px 0;color:#64748B;font-size:12px;">Un même compte enseignant peut gérer plusieurs classes, y compris celles d’une autre école accueillies sur le même site. Les élèves gardent toujours leur école et leur classe d’origine ; la classe principale du compte n’est pas modifiée.</div>'+
+    '<div style="padding:8px 16px;"><input type="search" id="pgaff-q" placeholder="🔍 Rechercher un enseignant (nom ou identifiant)" style="width:100%;max-width:380px;padding:7px 10px;border:1px solid #CBD5E1;border-radius:6px;"></div>'+
+    '<div id="pgaff-list" style="padding:0 16px 12px;"></div>';
+  var first=page.firstChild; page.insertBefore(c,document.getElementById('card-adjoints')?document.getElementById('card-adjoints').nextSibling:first);
+  c.addEventListener('click',function(ev2){
+    var b=ev2.target.closest('[data-pgaff]'); if(!b) return;
+    var a=b.getAttribute('data-pgaff'),lg=b.getAttribute('data-l'),id=b.getAttribute('data-id');
+    if(a==='groups') openGroups();
+    else if(a==='add') openForm(lg,null);
+    else if(a==='edit') openForm(lg,id);
+    else if(a==='del'){ if(!confirm('Retirer cette affectation du compte ? (la classe principale et les élèves ne sont pas touchés)')) return; var r=remove(lg,id); notif(r.ok?'✅ Affectation retirée':'🔒 '+r.error,r.ok?'success':'error'); renderPanel(); }
+  });
+  c.querySelector('#pgaff-q').addEventListener('input',function(){ renderPanel(); });
+  return c;
+}
+function renderPanel(){
+  var u=cu(),c=ensurePanel(); if(!c) return;
+  if(!canUsePanel(u)){ c.style.display='none'; return; }
+  c.style.display='block';
+  var q=(document.getElementById('pgaff-q')||{value:''}).value.toLowerCase().trim();
+  var list=teachersInScope().filter(function(t){ return !q||String(t.nom||'').toLowerCase().indexOf(q)>=0||String(t.login||'').toLowerCase().indexOf(q)>=0; });
+  list.sort(function(a,b){ return (affs(b).length-affs(a).length)||String(a.nom).localeCompare(String(b.nom),'fr'); });
+  var tot=list.length; list=list.slice(0,60);
+  var box=document.getElementById('pgaff-list');
+  if(!list.length){ box.innerHTML='<p style="color:#64748B;font-size:12px;">Aucun enseignant dans votre périmètre.</p>'; return; }
+  box.innerHTML='<div class="table-wrap"><table><thead><tr><th>Enseignant</th><th>Classe principale</th><th>Classes affectées (école d’origine → accueil)</th><th></th></tr></thead><tbody>'+
+    list.map(function(t){
+      var canM=!checkManage(u,t,{ecole_id:rid(t.ecole_val)||(allowedSchools(u)[0]||{}).id,classe:'CP1'})||false;
+      var chips=affs(t).map(function(a){
+        var ok=!checkManage(u,t,a);
+        return '<span style="display:inline-flex;align-items:center;gap:4px;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:14px;padding:2px 8px;margin:2px;font-size:11px;">'+esc(ecoleNom(a.ecole_id))+' · <b>'+esc(a.classe)+'</b>'+(a.nom_classe?' ('+esc(a.nom_classe)+')':'')+' → '+esc(ecoleNom(a.ecole_accueil_id||a.ecole_id))+
+          (ok?' <button class="icon-btn" title="Modifier" data-pgaff="edit" data-l="'+esc(t.login)+'" data-id="'+esc(a.id)+'">✏️</button><button class="icon-btn" title="Retirer" data-pgaff="del" data-l="'+esc(t.login)+'" data-id="'+esc(a.id)+'">✖</button>':'')+'</span>';
+      }).join('')||'<span style="color:#94A3B8;font-size:11px;">Aucune (compte mono-classe)</span>';
+      return '<tr><td><strong>'+esc(t.nom)+'</strong><br><small>@'+esc(t.login)+'</small></td><td>'+esc(t.structure_val||'—')+'<br><small>'+esc(ecoleNom(t.ecole_val))+'</small></td><td>'+chips+'</td><td>'+(canM?'<button class="btn btn-primary btn-sm" data-pgaff="add" data-l="'+esc(t.login)+'">＋ Affecter</button>':'')+'</td></tr>';
+    }).join('')+'</tbody></table></div>'+(tot>60?'<p style="font-size:11px;color:#64748B;">'+tot+' enseignants — affinez la recherche pour voir les autres.</p>':'');
+}
+function openForm(login,affId){
+  var u=cu(),t=userBy(login); if(!t) return;
+  var cur=affId?(t.affectations||[]).filter(function(x){ return x.id===affId; })[0]:null;
+  var S=allowedSchools(u).slice().sort(function(a,b){ return String(a.nom).localeCompare(String(b.nom),'fr'); });
+  var dl='<datalist id="pgaff-dl">'+S.map(function(e){ return '<option value="'+esc(e.nom)+(e.iepp?' ['+esc(e.iepp)+']':'')+'" data-id="'+esc(e.id)+'"></option>'; }).join('')+'</datalist>';
+  function lab(id){ var e=ecoleById(id); return e?(e.nom+(e.iepp?' ['+e.iepp+']':'')):''; }
+  var defAcc=cur?(cur.ecole_accueil_id||cur.ecole_id):(u.role==='directeur'?myEcole(u):rid(t.ecole_val));
+  var old=document.getElementById('pgaff-form'); if(old) old.remove();
+  var d=document.createElement('div'); d.id='pgaff-form';
+  d.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99995;display:flex;align-items:center;justify-content:center;padding:14px;';
+  var fld='width:100%;padding:8px;border:1px solid #CBD5E1;border-radius:6px;margin-top:3px;';
+  d.innerHTML='<div style="background:#fff;border-radius:12px;max-width:460px;width:100%;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3);">'+
+    '<h3 style="margin:0 0 4px;">'+(cur?'✏️ Modifier l’affectation':'＋ Nouvelle affectation')+'</h3><div style="color:#64748B;font-size:12px;margin-bottom:8px;">Compte : <b>'+esc(t.nom)+'</b> (@'+esc(t.login)+')</div>'+dl+
+    '<label style="display:block;margin-bottom:8px;font-size:12px;">École d’origine des élèves<input id="pgaff-eo" list="pgaff-dl" style="'+fld+'" value="'+esc(cur?lab(cur.ecole_id):lab(rid(t.ecole_val)))+'"></label>'+
+    '<div style="display:flex;gap:8px;"><label style="flex:1;font-size:12px;">Classe d’origine<select id="pgaff-cl" style="'+fld+'">'+LV.map(function(c){ return '<option'+(cur&&cur.classe===c?' selected':'')+'>'+c+'</option>'; }).join('')+'</select></label>'+
+    '<label style="flex:1;font-size:12px;">Nom de la classe (facultatif)<input id="pgaff-nm" style="'+fld+'" placeholder="Ex : CE1 B" value="'+esc(cur&&cur.nom_classe||'')+'"></label></div>'+
+    '<label style="display:block;margin:8px 0;font-size:12px;">École d’accueil (site où la classe est regroupée)<input id="pgaff-ea" list="pgaff-dl" style="'+fld+'" value="'+esc(lab(defAcc))+'"></label>'+
+    '<div id="pgaff-err" style="color:#B91C1C;font-size:12px;min-height:16px;"></div>'+
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;"><button class="btn btn-secondary btn-sm" data-pgaff="x">Annuler</button><button class="btn btn-primary btn-sm" data-pgaff="ok">Enregistrer</button></div></div>';
+  document.body.appendChild(d);
+  function pick(txt){
+    txt=String(txt||'').trim(); var m=S.filter(function(e){ return (e.nom+(e.iepp?' ['+e.iepp+']':''))===txt; })[0]||S.filter(function(e){ return e.nom===txt; })[0];
+    return m?m.id:'';
+  }
+  d.addEventListener('click',function(ev2){
+    var b=ev2.target.closest('[data-pgaff]'); if(!b){ if(ev2.target===d) d.remove(); return; }
+    if(b.getAttribute('data-pgaff')==='x'){ d.remove(); return; }
+    var eo=pick(document.getElementById('pgaff-eo').value),ea=pick(document.getElementById('pgaff-ea').value),er=document.getElementById('pgaff-err');
+    if(!eo||!ea){ er.textContent='Choisissez les écoles dans la liste proposée.'; return; }
+    var data={ecole_id:eo,classe:document.getElementById('pgaff-cl').value,nom_classe:document.getElementById('pgaff-nm').value,ecole_accueil_id:ea};
+    var r=cur?update(login,cur.id,data):add(login,data);
+    if(!r.ok){ er.textContent=r.error; return; }
+    d.remove(); notif('✅ Affectation enregistrée','success'); renderPanel();
+  });
+}
+
+/* ───────── 6) Adjoints au niveau des classes (fiche Directeur) ───────── */
+function wrapAdjoints(){
+  wrap('renderAdjoints',function(o){ return function(){
+    var x=o.apply(this,arguments);
+    try{
+      var u=cu(),box=document.getElementById('section-adjoints'); if(!u||u.role!=='directeur'||!box) return x;
+      var me=myEcole(u),old=document.getElementById('pgaff-adj'); if(old) old.remove();
+      var byClass={},T=teachersInScope();
+      T.forEach(function(t){ groupsOfTeacher(t).forEach(function(g){ if(rid(g.accueil)!==me&&rid(g.ecole_id)!==me) return; var k=ecoleNom(g.ecole_id)+' · '+g.classe+(rid(g.ecole_id)!==me?' (accueillie)':''); (byClass[k]=byClass[k]||[]).push(t.nom); }); });
+      var keys=Object.keys(byClass).sort(); if(!keys.length) return x;
+      var d=document.createElement('div'); d.id='pgaff-adj'; d.style.cssText='margin-top:12px;padding-top:8px;border-top:1px dashed #CBD5E1;';
+      d.innerHTML='<div style="font-weight:600;font-size:12px;margin-bottom:4px;">Adjoints par classe</div>'+keys.map(function(k){ return '<div style="font-size:12px;padding:2px 0;"><b>'+esc(k)+'</b> : '+esc(byClass[k].join(', '))+'</div>'; }).join('')+
+        '<div style="margin-top:6px;"><button class="btn btn-secondary btn-sm" data-pgaff="groups" onclick="PGAFF.openGroups()">📋 Listes par classe</button></div>';
+      box.appendChild(d);
+    }catch(e){ console.error('[PGAFF]',e); }
+    return x;
+  }; });
+  wrap('renderUsersList',function(o){ return function(){ var x=o.apply(this,arguments); try{ renderPanel(); }catch(e){} return x; }; });
+}
+
+/* ───────── 7) Accès enseignant : bouton « Mes classes » dans Gestion des élèves ───────── */
+function ensureTeacherBtn(){
+  var u=cu(),page=document.getElementById('page-eleves'),b=document.getElementById('pgaff-mes-classes');
+  var on=u&&isTeacher(u)&&affs(u).length>0;
+  if(!on){ if(b) b.remove(); return; }
+  if(b||!page) return;
+  b=document.createElement('div'); b.id='pgaff-mes-classes'; b.style.cssText='margin:0 0 10px;';
+  b.innerHTML='<button class="btn btn-secondary btn-sm" type="button">🧩 Mes classes ('+groupsOfTeacher(u).length+') — listes séparées</button>';
+  b.firstChild.onclick=openGroups; page.insertBefore(b,page.firstChild);
+}
+
+/* ───────── installation ───────── */
+function install(){
+  try{ wrapScope(); wrapEleve(); wrapAdjoints(); }catch(e){ console.error('[PGAFF]',e); }
+  try{ ensurePanel(); renderPanel(); ensureTeacherBtn(); }catch(e){}
+}
+install();
+setTimeout(install,1500);
+setInterval(function(){ try{ wrapScope(); wrapEleve(); wrapAdjoints(); ensureTeacherBtn(); var p=document.getElementById('page-comptes'); if(p&&p.classList.contains('active')) renderPanel(); }catch(e){} },2500);
+
+window.PGAFF={add:add,update:update,remove:remove,affs:affs,groupsOfTeacher:groupsOfTeacher,groupEleves:groupEleves,canViewGroup:canViewGroup,checkManage:checkManage,
+  groupsForViewer:groupsForViewer,openGroups:openGroups,exportCSV:exportCSV,exportXLSX:exportXLSX,exportGlobal:exportGlobal,printGroups:printGroups,docFor:docFor,renderPanel:renderPanel,version:'3.2-groupes-dev1'};
+console.log('✅ PGNEP : module « Affectations multi-classes / groupes scolaires » chargé');
 })();
 </script>
 
