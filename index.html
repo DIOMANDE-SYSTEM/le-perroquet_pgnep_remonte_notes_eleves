@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.06.27">
+<meta name="pgnep-build" content="2026.12.06.29">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -34041,13 +34041,25 @@ function normAff(a){
 }
 function userBy(login){ return DBo().users.filter(function(u){ return u.login===login; })[0]||null; }
 
+function notifyAff(t,action,a,actor){
+  try{
+    if(!window.PGMSG||!PGMSG.notifier) return;
+    var me=actor&&actor.login,seen={},dest=[t.login];
+    var ids=[rid(a.ecole_id),rid(a.ecole_accueil_id||a.ecole_id),rid(t.ecole_val)];
+    (DBo().users||[]).forEach(function(u){ if(u.role==='directeur'&&ids.indexOf(rid(u.structure_val))>=0) dest.push(u.login); });
+    dest=dest.filter(function(l){ if(!l||l===me||seen[l]) return false; seen[l]=1; return true; });
+    if(!dest.length) return;
+    var corps=(actor&&actor.nom||'Un responsable')+' a '+action+' pour '+(t.nom||t.login)+' : classe '+a.classe+(a.nom_classe?' ('+a.nom_classe+')':'')+' de « '+ecoleNom(a.ecole_id)+' », accueillie à « '+ecoleNom(a.ecole_accueil_id||a.ecole_id)+' ».';
+    PGMSG.notifier({dest:dest,objet:'🧩 Affectation de classe — '+(t.nom||t.login),corps:corps,cle:'aff:'+(a.id||'')+':'+action+':'+Date.now(),ref:{page:'comptes'},de_nom:(actor&&actor.nom)||'Perroquet'});
+  }catch(e){}
+}
 function add(login,a){
   var actor=cu(),t=userBy(login),n=normAff(a||{}),err=checkManage(actor,t,n);
   if(err) return {ok:false,error:err};
   var cur=affs(t);
   if(cur.some(function(x){ return sameGroup(x,n); })) return {ok:false,error:'Cette classe de cette école est déjà affectée à ce compte.'};
   if(!Array.isArray(t.affectations)) t.affectations=[];
-  t.affectations.push(n); logAff(t,'ajout',n,actor); persist(t);
+  t.affectations.push(n); logAff(t,'ajout',n,actor); persist(t); notifyAff(t,'ajouté une affectation',n,actor);
   return {ok:true,aff:n};
 }
 function update(login,affId,patch){
@@ -34059,7 +34071,7 @@ function update(login,affId,patch){
   var err=checkManage(actor,t,old)||checkManage(actor,t,n);
   if(err) return {ok:false,error:err};
   if(t.affectations.some(function(x,j){ return j!==i&&sameGroup(x,n); })) return {ok:false,error:'Cette classe de cette école est déjà affectée à ce compte.'};
-  t.affectations[i]=n; logAff(t,'modification',n,actor); persist(t);
+  t.affectations[i]=n; logAff(t,'modification',n,actor); persist(t); notifyAff(t,'modifié une affectation',n,actor);
   return {ok:true,aff:n};
 }
 function remove(login,affId){
@@ -34068,7 +34080,7 @@ function remove(login,affId){
   if(i<0) return {ok:false,error:'Affectation introuvable.'};
   var old=t.affectations[i],err=checkManage(actor,t,old);
   if(err) return {ok:false,error:err};
-  t.affectations.splice(i,1); logAff(t,'retrait',old,actor); persist(t);
+  t.affectations.splice(i,1); logAff(t,'retrait',old,actor); persist(t); notifyAff(t,'retiré une affectation',old,actor);
   return {ok:true};
 }
 
@@ -34498,6 +34510,10 @@ function request(ecoleId,p){
   var d=p._norm;
   ec.quota_adj_demande={id:'qd'+Date.now().toString(36),n:d.n,directeurs:d.directeurs,type:d.type,groupe_ecoles:d.groupe_ecoles,motif:d.motif,par:actor.login,par_nom:actor.nom||'',par_role:actor.role,date:new Date().toISOString(),statut:'attente'};
   hist(ec,'demande',ec.quota_adj_demande,actor); persistEcole(ec);
+  var dm0=ec.quota_adj_demande;
+  var idsR=[ec.id].concat(dm0.groupe_ecoles||[]),grp=dm0.type==='groupe',nbD=dm0.directeurs;
+  notifyUsers(admins(),(grp?'📨 Demande de groupe scolaire (adjoints + Directeur(s)) — ':'📨 Demande d’adjoints'+(nbD>dirNames(idsR).length?' / Directeur(s)':'')+' à approuver — ')+ec.nom,(actor.nom||actor.login)+' ('+actor.role+') demande pour « '+ec.nom+' » : '+resume(dm0)+'. '+dirInfo(idsR,nbD)+(dm0.motif?' Motif : '+dm0.motif:'')+' Ouvrez Comptes utilisateurs › Nombre d’adjoints pour approuver, ajuster ou refuser.','qreq:'+dm0.id,true);
+  notifyUsers(directorsOf([ec.id]).concat(actor.role==='directeur'?superviseurs([ec.id]):[]),'Demande d’adjoints transmise — '+ec.nom,(actor.nom||actor.login)+' a transmis au Super Administrateur une demande pour « '+ec.nom+' » : '+resume(dm0)+'. Décision attendue.','qreqi:'+dm0.id,false);
   return {ok:true,demande:ec.quota_adj_demande};
 }
 function applyApproval(ec,d,actor,demandeId){
@@ -34510,13 +34526,18 @@ function decide(ecoleId,decision,over){
   var dm=ec.quota_adj_demande;
   if(decision==='refusee'){
     dm.statut='refusee'; dm.decide_par=actor.login; dm.decide_le=new Date().toISOString(); dm.note=String((over&&over.note)||'').slice(0,200);
-    hist(ec,'refus',dm,actor); persistEcole(ec); return {ok:true};
+    hist(ec,'refus',dm,actor); persistEcole(ec);
+    notifyUsers([dm.par].concat(directorsOf([ec.id])).concat(superviseurs([ec.id])),'⛔ Demande d’adjoints refusée — '+ec.nom,'Le Super Administrateur a refusé la demande pour « '+ec.nom+' » ('+resume(dm)+').'+(dm.note?' Motif : '+dm.note:''),'qno:'+dm.id,false);
+    return {ok:true};
   }
   var p={n:(over&&over.n)||dm.n,directeurs:(over&&over.directeurs)||dm.directeurs,type:dm.type,groupe_ecoles:dm.groupe_ecoles,motif:dm.motif};
   var err=validate(actor,ec.id,p,true); if(err) return {ok:false,error:err};
   applyApproval(ec,p._norm,actor,dm.id);
   dm.statut='approuvee'; dm.decide_par=actor.login; dm.decide_le=new Date().toISOString(); dm.n_accorde=p._norm.n;
-  hist(ec,'approbation',ec.quota_adj,actor); persistEcole(ec); return {ok:true,quota:ec.quota_adj};
+  hist(ec,'approbation',ec.quota_adj,actor); persistEcole(ec);
+  var ids1=[ec.id].concat(ec.quota_adj.groupe_ecoles||[]);
+  notifyUsers([dm.par].concat(directorsOf(ids1)).concat(superviseurs(ids1)),'✅ Quota d’adjoints approuvé — '+ec.nom,'Le Super Administrateur a approuvé : '+resume({type:ec.quota_adj.type,n:ec.quota_adj.max,directeurs:ec.quota_adj.directeurs_max,groupe_ecoles:ec.quota_adj.groupe_ecoles})+'. Vous pouvez créer les comptes jusqu’à '+ec.quota_adj.max+'.','qok:'+dm.id,false);
+  return {ok:true,quota:ec.quota_adj};
 }
 function setDirect(ecoleId,p){
   var actor=cu(),ec=ecoleById(ecoleId);
@@ -34524,8 +34545,27 @@ function setDirect(ecoleId,p){
   p=p||{}; var err=validate(actor,ecoleId,p,true); if(err) return {ok:false,error:err};
   applyApproval(ec,p._norm,actor,'direct');
   if(ec.quota_adj_demande&&ec.quota_adj_demande.statut==='attente'){ ec.quota_adj_demande.statut='approuvee'; ec.quota_adj_demande.decide_par=actor.login; ec.quota_adj_demande.decide_le=new Date().toISOString(); }
-  hist(ec,'fixation directe',ec.quota_adj,actor); persistEcole(ec); return {ok:true,quota:ec.quota_adj};
+  hist(ec,'fixation directe',ec.quota_adj,actor); persistEcole(ec);
+  var ids2=[ec.id].concat(ec.quota_adj.groupe_ecoles||[]);
+  notifyUsers(directorsOf(ids2).concat(superviseurs(ids2)),'✅ Quota d’adjoints fixé — '+ec.nom,'Le Super Administrateur a fixé le quota de « '+ec.nom+' » : '+resume({type:ec.quota_adj.type,n:ec.quota_adj.max,directeurs:ec.quota_adj.directeurs_max,groupe_ecoles:ec.quota_adj.groupe_ecoles})+'.','qdir:'+ec.id+':'+Date.now(),false);
+  return {ok:true,quota:ec.quota_adj};
 }
+
+/* ───────── notifications (messagerie existante : cloche, bip, menu latéral) ───────── */
+function notifyUsers(dest,objet,corps,cle,urgent){
+  try{
+    var actor=cu(),me=actor&&actor.login,seen={};
+    var ds=(dest||[]).filter(function(l){ if(!l||l===me||seen[l]) return false; seen[l]=1; return true; });
+    if(!ds.length||!window.PGMSG||!window.PGMSG.notifier) return;
+    window.PGMSG.notifier({dest:ds,objet:objet,corps:corps,cle:cle,urgent:!!urgent,ref:{page:'comptes'},de_nom:(actor&&actor.nom)||'Perroquet'});
+  }catch(e){}
+}
+function directorsOf(ids){ return (DBo().users||[]).filter(function(u){ return u.role==='directeur'&&ids.indexOf(rid(u.structure_val))>=0; }).map(function(u){ return u.login; }); }
+function superviseurs(ids){ var r=[]; try{ ids.forEach(function(i){ r=r.concat(window.PGMSG&&PGMSG.superviseursDe?PGMSG.superviseursDe(i):[]); }); }catch(e){} return r; }
+function admins(){ try{ return window.PGMSG&&PGMSG.adminsLogins?PGMSG.adminsLogins():[]; }catch(e){ return []; } }
+function dirNames(ids){ return (DBo().users||[]).filter(function(u){ return u.role==='directeur'&&ids.indexOf(rid(u.structure_val))>=0; }).map(function(u){ return (u.nom||u.login)+' ('+ecoleNom(u.structure_val)+')'; }); }
+function dirInfo(ids,demandes){ var n=dirNames(ids); return 'Directeur(s) actuel(s) : '+(n.length?n.join(', '):'aucun')+' — demandé(s) : '+demandes+(demandes>n.length?' (soit '+(demandes-n.length)+' compte(s) Directeur à créer par le Super Administrateur)':'')+'.'; }
+function resume(d){ return (TYPES[d.type]||d.type)+' · '+d.n+' adjoints · '+d.directeurs+' Directeur(s)'+((d.groupe_ecoles||[]).length?' · groupe : '+d.groupe_ecoles.map(ecoleNom).join(', '):''); }
 
 /* ───────── contrôle du nombre de Directeurs (uniquement écoles avec quota approuvé) ───────── */
 function checkDirecteur(ecoleId){
@@ -34638,7 +34678,7 @@ function render(){
     h+='<div style="font-weight:600;margin:4px 0;">Demandes en attente ('+P.length+')</div>';
     h+=P.length?'<div class="table-wrap"><table><thead><tr><th>École</th><th>Demandeur</th><th>Type</th><th>Adjoints</th><th>Dir.</th><th>Motif</th><th></th></tr></thead><tbody>'+P.map(function(e){
       var d=e.quota_adj_demande;
-      return '<tr><td><b>'+esc(e.nom)+'</b>'+(d.groupe_ecoles.length?'<br><small>+ '+esc(d.groupe_ecoles.map(ecoleNom).join(', '))+'</small>':'')+'</td><td>'+esc(d.par_nom||d.par)+'<br><small>'+esc(d.par_role)+'</small></td><td>'+esc(TYPES[d.type]||d.type)+'</td><td><b>'+d.n+'</b> (actuel '+count(e.id)+'/'+limit(e.id)+')</td><td>'+d.directeurs+'</td><td style="max-width:180px;">'+esc(d.motif)+'</td>'+
+      return '<tr><td><b>'+esc(e.nom)+'</b>'+(d.groupe_ecoles.length?'<br><small>+ '+esc(d.groupe_ecoles.map(ecoleNom).join(', '))+'</small>':'')+'</td><td>'+esc(d.par_nom||d.par)+'<br><small>'+esc(d.par_role)+'</small></td><td>'+esc(TYPES[d.type]||d.type)+'</td><td><b>'+d.n+'</b> (actuel '+count(e.id)+'/'+limit(e.id)+')</td><td>'+dirNames([e.id].concat(d.groupe_ecoles||[])).length+' → <b>'+d.directeurs+'</b></td><td style="max-width:180px;">'+esc(d.motif)+'</td>'+
         '<td style="white-space:nowrap;"><button class="btn btn-primary btn-sm" data-pgq="ok" data-e="'+esc(e.id)+'">✅ Approuver</button> <button class="btn btn-secondary btn-sm" data-pgq="fix" data-e="'+esc(e.id)+'">✏️ Ajuster</button> <button class="btn btn-secondary btn-sm" data-pgq="no" data-e="'+esc(e.id)+'">⛔</button></td></tr>';
     }).join('')+'</tbody></table></div>':'<p style="color:#64748B;font-size:12px;margin:2px 0 10px;">Aucune demande en attente.</p>';
     h+='<div style="font-weight:600;margin:10px 0 4px;">Quotas des écoles</div>';
@@ -34715,17 +34755,32 @@ function wrapAdjoints(){
   wrap('renderUsersList',function(o){ return function(){ var x=o.apply(this,arguments); try{ render(); }catch(e){} return x; }; });
 }
 
-var told=false;
+var lastN=-1;
+function ensureNav(){
+  if(document.getElementById('pgq-nav')) return;
+  var ref=document.getElementById('pgval-nav')||document.getElementById('nav-comptes'); if(!ref||!ref.parentNode) return;
+  var n=document.createElement('div'); n.className='nav-item'; n.id='pgq-nav'; n.style.display='none';
+  n.onclick=function(){ try{ showPage('comptes'); }catch(e){} setTimeout(function(){ try{ render(); var c=document.getElementById('card-quota-adj'); if(c) c.scrollIntoView({behavior:'smooth',block:'start'}); }catch(e){} },300); };
+  n.innerHTML='<span class="nav-icon">📨</span> Demandes d’adjoints <b id="pgq-nav-n" style="margin-left:auto;background:#DC2626;color:#fff;border-radius:10px;padding:1px 7px;font-size:10px;display:none;"></b>';
+  ref.parentNode.insertBefore(n,ref.nextSibling);
+}
+function refreshNav(){
+  ensureNav(); var u=cu(),nav=document.getElementById('pgq-nav'); if(!nav) return;
+  var sa=isSA(u),n=sa?pending().length:0,b=document.getElementById('pgq-nav-n');
+  nav.style.display=sa?'flex':'none'; if(b){ b.textContent=n; b.style.display=n?'':'none'; }
+  if(sa&&n&&n>lastN){ notif('📨 '+n+' demande(s) d’adjoints en attente de votre approbation.','info'); }
+  lastN=sa?n:-1;
+}
 function tick(){
   try{
     wrapCreation(); wrapScope(); wrapAdjoints();
     var p=document.getElementById('page-comptes'); if(p&&p.classList.contains('active')) render();
-    var u=cu(); if(isSA(u)&&!told){ var n=pending().length; if(n){ told=true; notif('📨 '+n+' demande(s) d’adjoints en attente de votre approbation (Comptes utilisateurs).','info'); } }
+    refreshNav();
   }catch(e){}
 }
 tick(); setTimeout(tick,1500); setInterval(tick,2500);
 
-window.PGQ={limit:limit,count:count,isFull:isFull,label:label,msgFull:msgFull,inPool:inPool,poolIds:poolIds,request:request,decide:decide,setDirect:setDirect,checkDirecteur:checkDirecteur,pending:pending,render:render,TYPES:TYPES,version:'3.2-quota-dev1'};
+window.PGQ={limit:limit,count:count,isFull:isFull,label:label,msgFull:msgFull,inPool:inPool,poolIds:poolIds,request:request,decide:decide,setDirect:setDirect,checkDirecteur:checkDirecteur,pending:pending,render:render,refreshNav:refreshNav,TYPES:TYPES,version:'3.2-quota-dev1'};
 console.log('✅ PGNEP : module « Quota d’adjoints / groupes scolaires » chargé');
 })();
 </script>
