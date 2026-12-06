@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.05.25">
+<meta name="pgnep-build" content="2026.12.06.27">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -15411,7 +15411,7 @@ if ('serviceWorker' in navigator) {
     }
     if(currentUser.role==='directeur'){
       var mine=_me(); var ecId=mine?((typeof resolveEcoleId==='function')?resolveEcoleId(mine.structure_val):mine.structure_val):null;
-      return ['instituteur','benevole'].indexOf(u.role)!==-1 && (u.ecole_val===mine.structure_val || _ecoleOf(u)&&_ecoleOf(u).id===ecId);
+      return ['instituteur','benevole'].indexOf(u.role)!==-1 && (u.ecole_val===mine.structure_val || _ecoleOf(u)&&_ecoleOf(u).id===ecId || (window.PGQ&&PGQ.inPool(ecId,u.ecole_val)));
     }
     return false;
   }
@@ -15526,7 +15526,7 @@ if ('serviceWorker' in navigator) {
         var nbAdj=DB.users.filter(function(u){
           return ['instituteur','benevole'].indexOf(u.role)!==-1 && (u.ecole_val===me.structure_val || (_ecoleOf(u)&&_ecoleOf(u).id===monEcole));
         }).length;
-        if(nbAdj>=6){ err('Limite atteinte : 6 adjoints maximum pour votre école.'); return; }
+        if(window.PGQ?PGQ.isFull(monEcole):nbAdj>=6){ err(window.PGQ?PGQ.msgFull(monEcole):'Limite atteinte : 6 adjoints maximum pour votre école.'); return; }
       } else {
         // le directeur ne modifie que ses propres adjoints
         var cible=DB.users.find(function(u){ return u.login===orig; });
@@ -15662,7 +15662,7 @@ if ('serviceWorker' in navigator) {
       bandeau='<div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;justify-content:space-between;'
         +'background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:12px;">'
         +'<div style="font-size:12.5px;"><strong>🏫 '+(ecObj?ecObj.nom:'Mon école')+'</strong>'
-        +'<span style="color:var(--text2);"> · adjoints : <strong>'+nbAdj+'/6</strong></span></div>'
+        +'<span style="color:var(--text2);"> · adjoints : <strong>'+(window.PGQ?PGQ.label(monEc):nbAdj+'/6')+'</strong></span></div>'
         +'<button class="btn btn-secondary btn-sm" onclick="directeurRenommerEcole()">✏️ Renommer mon école</button>'
         +'</div>';
     }
@@ -17962,8 +17962,8 @@ window.renderAdjoints=function(){
   card.style.display='block';
   var rows=adj.map(function(a,i){return '<tr><td>'+(i+1)+'</td><td><strong>'+String(a.nom||'').replace(/[<>]/g,'')+'</strong><br><small>@'+String(a.login||'').replace(/[<>]/g,'')+'</small></td><td>'+(a.structure_val||'—')+'</td><td>'+(a.telephone||'—')+'</td><td>'+(a.actif===false?'⛔ Désactivé':'✅ Actif')+'</td></tr>';}).join('');
   box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">'
-    +'<div><strong>🏫 '+(ec?ec.nom:'Mon école')+'</strong><br><span style="color:var(--text2);">Adjoints : <strong>'+adj.length+'/6</strong></span></div>'
-    +(adj.length<6?'<button class="btn btn-primary btn-sm" onclick="directeurNouvelAdjoint()">＋ Ajouter un adjoint</button>':'<span class="badge badge-vert">6/6 comptes utilisés</span>')+'</div>'
+    +'<div><strong>🏫 '+(ec?ec.nom:'Mon école')+'</strong><br><span style="color:var(--text2);">Adjoints : <strong>'+(window.PGQ?PGQ.label(eid):adj.length+'/6')+'</strong></span></div>'
+    +((window.PGQ?!PGQ.isFull(eid):adj.length<6)?'<button class="btn btn-primary btn-sm" onclick="directeurNouvelAdjoint()">＋ Ajouter un adjoint</button>':'<span class="badge badge-vert">'+(window.PGQ?PGQ.label(eid):'6/6')+' comptes utilisés</span>')+'</div>'
     +(adj.length?'<div class="table-wrap"><table><thead><tr><th>#</th><th>Nom</th><th>Classe</th><th>Téléphone</th><th>Statut</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div style="padding:14px;background:#F8FAFC;border-radius:8px;text-align:center;color:var(--text2);">Aucun adjoint enregistré. Cliquez sur « Ajouter un adjoint ».</div>');
 };
 window.directeurNouvelAdjoint=function(){
@@ -17971,7 +17971,7 @@ window.directeurNouvelAdjoint=function(){
   var me=DB.users.find(function(u){return u.login===currentUser.login;});
   var eid=me&&((typeof resolveEcoleId==='function')?resolveEcoleId(me.ecole_val||me.structure_val):me.ecole_val||me.structure_val);
   var n=DB.users.filter(function(u){var x=(typeof resolveEcoleId==='function')?resolveEcoleId(u.ecole_val||u.structure_val):u.ecole_val||u.structure_val;return ['instituteur','benevole'].indexOf(u.role)!==-1&&x===eid;}).length;
-  if(n>=6){showNotif('Limite atteinte : 6 adjoints maximum.','error');return;}
+  if(window.PGQ?PGQ.isFull(eid):n>=6){showNotif(window.PGQ?PGQ.msgFull(eid):'Limite atteinte : 6 adjoints maximum.','error');return;}
   resetCompteForm();
   document.getElementById('new-role').value='instituteur';
   updateStructureFields();
@@ -18294,7 +18294,7 @@ setTimeout(function(){try{if(currentUser&&currentUser.role==='directeur')renderA
         return ['instituteur','benevole'].indexOf(x.role)!==-1 && x.login!==u.login &&
           ((typeof resolveEcoleId==='function'?resolveEcoleId(x.ecole_val):x.ecole_val)===monEcole);
       }).length;
-      if(nbAdj>=6){ alert('Limite atteinte : 6 adjoints maximum pour votre école.'); return; }
+      if(window.PGQ?PGQ.isFull(monEcole):nbAdj>=6){ alert(window.PGQ?PGQ.msgFull(monEcole):'Limite atteinte : 6 adjoints maximum pour votre école.'); return; }
 
       var ecObj=(DB.ecoles||[]).find(function(e){ return e.id===monEcole; });
       var ancienneEcole=ecoleNomOf(u);
@@ -34379,6 +34379,354 @@ setInterval(function(){ try{ wrapScope(); wrapEleve(); wrapAdjoints(); ensureTea
 window.PGAFF={add:add,update:update,remove:remove,affs:affs,groupsOfTeacher:groupsOfTeacher,groupEleves:groupEleves,canViewGroup:canViewGroup,checkManage:checkManage,
   groupsForViewer:groupsForViewer,openGroups:openGroups,exportCSV:exportCSV,exportXLSX:exportXLSX,exportGlobal:exportGlobal,printGroups:printGroups,docFor:docFor,renderPanel:renderPanel,version:'3.2-groupes-dev1'};
 console.log('✅ PGNEP : module « Affectations multi-classes / groupes scolaires » chargé');
+})();
+</script>
+<script id="pgnep-quota-adjoints">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-quota-adjoints] — PERROQUET 3.2 · QUOTA D'ADJOINTS & GROUPES SCOLAIRES (DEV)
+   • Avant de créer les comptes adjoints, le Directeur ou le Correspondant
+     (Fichier / Examen et Concours) DEMANDE le nombre d'adjoints (6 à 18) ;
+     seul le Super Administrateur APPROUVE (ou refuse, ou ajuste).
+   • École sans demande approuvée : limite historique de 6 adjoints (inchangée).
+   • Types d'organisation : école simple, jumelée, double vacation, double flux,
+     groupe scolaire (2 à 3 écoles, un Directeur, 9 à 18 enseignants) ;
+     1 à 3 Directeurs(trices) possibles par école ou groupe (contrôle seulement
+     pour les écoles ayant un quota approuvé).
+   • Données additives sur l'école : quota_adj (approuvé), quota_adj_demande,
+     quota_adj_hist. Aucune donnée existante n'est modifiée ni supprimée.
+   • Droits vérifiés dans les fonctions de données (PGQ.request / decide / setDirect).
+   Retirer ce bloc (et les 6 remplacements « window.PGQ?… » à repli 6) ramène
+   l'application à l'état précédent.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGQ) return;
+var DEF=6,MIN=6,MAXN=18,MIN_GROUPE=9,MAXDIR=3;
+var TYPES={simple:'École simple',jumelee:'Classes jumelées',double_vacation:'Double vacation',double_flux:'Double flux',groupe:'Groupe scolaire (2 à 3 écoles)'};
+
+function ev(n){ try{ return (0,eval)(n); }catch(e){ return undefined; } }
+function DBo(){ return ev('typeof DB!=="undefined"?DB:null')||{users:[],ecoles:[],eleves:[]}; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function rid(v){ try{ return (typeof resolveEcoleId==='function')?resolveEcoleId(v):v; }catch(e){ return v; } }
+function cu(){ try{ return (typeof getCurrentUserData==='function')?getCurrentUserData():null; }catch(e){ return null; } }
+function isSA(u){ return !!u&&(u.role==='admin'||u.login==='diomande'); }
+function isTeacher(u){ return !!u&&(u.role==='instituteur'||u.role==='benevole'); }
+function notif(m,t){ try{ if(typeof showNotif==='function') showNotif(m,t||'info'); else alert(m); }catch(e){} }
+function ecoleById(id){ id=rid(id); return (DBo().ecoles||[]).filter(function(e){ return e.id===id; })[0]||null; }
+function ecoleNom(id){ var e=ecoleById(id); return e?e.nom:(id||'—'); }
+function wrap(name,mk){
+  var o=window[name]; if(typeof o!=='function'||o.__pgq) return false;
+  var w=mk(o); w.__pgq=1; window[name]=w;
+  try{ (0,eval)(name+'=window.'+name); }catch(e){}
+  return true;
+}
+function scopeIds(){ var r={}; try{ (getScopeEcoles()||[]).forEach(function(e){ r[e.id]=1; }); }catch(e){} return r; }
+
+/* ───────── modèle ───────── */
+function Q(ec){ return ec&&ec.quota_adj&&ec.quota_adj.approuve_le?ec.quota_adj:null; }
+function mainOf(id){
+  id=rid(id); var E=DBo().ecoles||[];
+  for(var i=0;i<E.length;i++){ var q=Q(E[i]); if(q&&q.type==='groupe'&&(q.groupe_ecoles||[]).indexOf(id)>=0) return E[i]; }
+  return ecoleById(id);
+}
+function poolIds(id){
+  var m=mainOf(id); if(!m) return [rid(id)];
+  var q=Q(m); return [m.id].concat(q&&q.type==='groupe'?(q.groupe_ecoles||[]):[]);
+}
+function limit(id){ var q=Q(mainOf(id)); return q?q.max:DEF; }
+function dirMax(id){ var q=Q(mainOf(id)); return q?(q.directeurs_max||1):0; }
+function count(id){
+  var ids=poolIds(id);
+  return (DBo().users||[]).filter(function(u){ return isTeacher(u)&&ids.indexOf(rid(u.ecole_val))>=0; }).length;
+}
+function isFull(id){ return count(id)>=limit(id); }
+function label(id){ return count(id)+'/'+limit(id); }
+function msgFull(id){
+  var lim=limit(id),q=Q(mainOf(id));
+  return 'Limite atteinte : '+lim+' adjoints'+(q&&q.type==='groupe'?' pour ce groupe scolaire':' maximum pour votre école')+'. Utilisez « 📨 Demander plus d’adjoints » : le Super Administrateur doit approuver.';
+}
+function inPool(mainId,otherEcole){ return poolIds(mainId).indexOf(rid(otherEcole))>=0; }
+function pending(){ return (DBo().ecoles||[]).filter(function(e){ return e.quota_adj_demande&&e.quota_adj_demande.statut==='attente'; }); }
+
+/* ───────── persistance ───────── */
+function persistEcole(ec){
+  try{ if(typeof save==='function') save('ecoles'); }catch(e){}
+  try{ if(window._firebaseReady&&window._fb) window._fb.set('ecoles',ec.id,ec).catch(function(){}); }catch(e){}
+}
+function hist(ec,action,d,actor){
+  if(!Array.isArray(ec.quota_adj_hist)) ec.quota_adj_hist=[];
+  ec.quota_adj_hist.push({date:new Date().toISOString(),par:(actor&&actor.login)||'',action:action,detail:JSON.parse(JSON.stringify(d||{}))});
+  if(ec.quota_adj_hist.length>50) ec.quota_adj_hist=ec.quota_adj_hist.slice(-50);
+}
+
+/* ───────── validation & droits (fonctions de données) ───────── */
+function validate(actor,ecoleId,p,forDecision){
+  var ec=ecoleById(ecoleId); if(!ec) return 'École introuvable.';
+  if(!actor) return 'Session non ouverte.';
+  var type=p.type||'simple'; if(!TYPES[type]) return 'Type d’organisation invalide.';
+  var n=parseInt(p.n,10),dm=parseInt(p.directeurs||1,10);
+  if(!(n>=MIN&&n<=MAXN)) return 'Le nombre d’adjoints doit être compris entre '+MIN+' et '+MAXN+'.';
+  if(!(dm>=1&&dm<=MAXDIR)) return 'Le nombre de Directeurs(trices) doit être compris entre 1 et '+MAXDIR+'.';
+  var gr=(p.groupe_ecoles||[]).map(rid).filter(function(x,i,a){ return x&&a.indexOf(x)===i&&x!==ec.id; });
+  if(type==='groupe'){
+    if(gr.length<1||gr.length>2) return 'Un groupe scolaire comprend 2 à 3 écoles (l’école principale + 1 ou 2 autres).';
+    if(n<MIN_GROUPE) return 'Un groupe scolaire demande au moins '+MIN_GROUPE+' enseignants.';
+    for(var i=0;i<gr.length;i++){
+      var g=ecoleById(gr[i]); if(!g) return 'École du groupe introuvable.';
+      if((g.iepp||'')!==(ec.iepp||'')) return 'Les écoles d’un groupe doivent relever de la même IEPP.';
+      var m=mainOf(g.id); if(m&&m.id!==ec.id&&Q(m)&&Q(m).type==='groupe'&&(Q(m).groupe_ecoles||[]).indexOf(g.id)>=0) return g.nom+' appartient déjà à un autre groupe scolaire.';
+      if(g.id!==ec.id&&Q(g)&&Q(g).type==='groupe'&&(Q(g).groupe_ecoles||[]).length) return g.nom+' est déjà l’école principale d’un groupe.';
+      if(!isSA(actor)){ if(actor.role==='correspondant'&&!scopeIds()[g.id]) return g.nom+' est hors de votre circonscription.'; }
+    }
+  } else gr=[];
+  if(forDecision){ var c=count(ec.id); if(n<c) return 'Impossible : '+c+' adjoints existent déjà (le quota ne peut pas être inférieur).'; }
+  p._norm={n:n,directeurs:dm,type:type,groupe_ecoles:gr,motif:String(p.motif||'').slice(0,300)};
+  return '';
+}
+function canRequest(actor,ecoleId){
+  if(!actor) return false;
+  if(isSA(actor)) return true;
+  var id=rid(ecoleId);
+  if(actor.role==='directeur') return rid(actor.structure_val)===id;
+  if(actor.role==='correspondant') return !!scopeIds()[id];
+  return false;
+}
+function request(ecoleId,p){
+  var actor=cu(),ec=ecoleById(ecoleId);
+  if(!canRequest(actor,ecoleId)) return {ok:false,error:'Droit insuffisant : seuls le Directeur de l’école ou le Correspondant de la circonscription peuvent demander.'};
+  p=p||{}; var err=validate(actor,ecoleId,p,false); if(err) return {ok:false,error:err};
+  var d=p._norm;
+  ec.quota_adj_demande={id:'qd'+Date.now().toString(36),n:d.n,directeurs:d.directeurs,type:d.type,groupe_ecoles:d.groupe_ecoles,motif:d.motif,par:actor.login,par_nom:actor.nom||'',par_role:actor.role,date:new Date().toISOString(),statut:'attente'};
+  hist(ec,'demande',ec.quota_adj_demande,actor); persistEcole(ec);
+  return {ok:true,demande:ec.quota_adj_demande};
+}
+function applyApproval(ec,d,actor,demandeId){
+  ec.quota_adj={max:d.n,directeurs_max:d.directeurs,type:d.type,groupe_ecoles:d.groupe_ecoles,approuve_par:actor.login,approuve_le:new Date().toISOString(),demande_id:demandeId||''};
+}
+function decide(ecoleId,decision,over){
+  var actor=cu(),ec=ecoleById(ecoleId);
+  if(!isSA(actor)) return {ok:false,error:'Seul le Super Administrateur peut approuver ou refuser.'};
+  if(!ec||!ec.quota_adj_demande||ec.quota_adj_demande.statut!=='attente') return {ok:false,error:'Aucune demande en attente pour cette école.'};
+  var dm=ec.quota_adj_demande;
+  if(decision==='refusee'){
+    dm.statut='refusee'; dm.decide_par=actor.login; dm.decide_le=new Date().toISOString(); dm.note=String((over&&over.note)||'').slice(0,200);
+    hist(ec,'refus',dm,actor); persistEcole(ec); return {ok:true};
+  }
+  var p={n:(over&&over.n)||dm.n,directeurs:(over&&over.directeurs)||dm.directeurs,type:dm.type,groupe_ecoles:dm.groupe_ecoles,motif:dm.motif};
+  var err=validate(actor,ec.id,p,true); if(err) return {ok:false,error:err};
+  applyApproval(ec,p._norm,actor,dm.id);
+  dm.statut='approuvee'; dm.decide_par=actor.login; dm.decide_le=new Date().toISOString(); dm.n_accorde=p._norm.n;
+  hist(ec,'approbation',ec.quota_adj,actor); persistEcole(ec); return {ok:true,quota:ec.quota_adj};
+}
+function setDirect(ecoleId,p){
+  var actor=cu(),ec=ecoleById(ecoleId);
+  if(!isSA(actor)) return {ok:false,error:'Seul le Super Administrateur peut fixer directement un quota.'};
+  p=p||{}; var err=validate(actor,ecoleId,p,true); if(err) return {ok:false,error:err};
+  applyApproval(ec,p._norm,actor,'direct');
+  if(ec.quota_adj_demande&&ec.quota_adj_demande.statut==='attente'){ ec.quota_adj_demande.statut='approuvee'; ec.quota_adj_demande.decide_par=actor.login; ec.quota_adj_demande.decide_le=new Date().toISOString(); }
+  hist(ec,'fixation directe',ec.quota_adj,actor); persistEcole(ec); return {ok:true,quota:ec.quota_adj};
+}
+
+/* ───────── contrôle du nombre de Directeurs (uniquement écoles avec quota approuvé) ───────── */
+function checkDirecteur(ecoleId){
+  var id=rid(ecoleId); if(!id) return '';
+  var m=mainOf(id),q=Q(m); if(!q) return '';
+  var ids=poolIds(id);
+  var n=(DBo().users||[]).filter(function(u){ return u.role==='directeur'&&ids.indexOf(rid(u.structure_val))>=0; }).length;
+  return n>=(q.directeurs_max||1)?('Nombre maximal de Directeurs(trices) atteint ('+(q.directeurs_max||1)+') pour '+(q.type==='groupe'?'ce groupe scolaire':'cette école')+'. Faites approuver une extension par le Super Administrateur.'):'';
+}
+function val(id){ var e=document.getElementById(id); return e?String(e.value||'').trim():''; }
+function wrapCreation(){
+  wrap('saveSaCompte',function(o){ return function(){
+    try{ if(val('sa-type')==='directeur'){ var m=checkDirecteur(val('sa-ecole')); if(m){ var er=document.getElementById('sa-error'); if(er){ er.textContent=m; er.style.display='block'; } else notif(m,'error'); return; } } }catch(e){}
+    return o.apply(this,arguments);
+  }; });
+  wrap('saveCompte',function(o){ return function(){
+    var orig=null; try{ orig=editingLoginOrig; }catch(e){}
+    var u=cu(),login=val('new-login').toLowerCase(),chosen=val('new-ecole-user'),role=val('new-role');
+    if(!orig&&role==='directeur'){ var m=checkDirecteur(chosen); if(m){ var el=document.getElementById('compte-error'); if(el){ el.textContent=m; el.style.display='block'; } else notif(m,'error'); return; } }
+    var fix=function(){
+      try{
+        if(orig||!u||u.role!=='directeur') return;
+        var me=rid(u.structure_val); if(!chosen||rid(chosen)===me||!inPool(me,chosen)) return;
+        var nu=(DBo().users||[]).filter(function(x){ return x.login===login; })[0];
+        if(nu&&isTeacher(nu)&&rid(nu.ecole_val)===me){ nu.ecole_val=rid(chosen); try{ save('users'); }catch(e){} try{ if(window._firebaseReady&&window._fb) window._fb.set('users',nu.login,nu).catch(function(){}); }catch(e){} try{ renderUsersList(); }catch(e){} }
+      }catch(e){ console.error('[PGQ]',e); }
+    };
+    var x=o.apply(this,arguments);
+    if(x&&typeof x.then==='function') return x.then(function(v){ fix(); return v; });
+    fix(); return x;
+  }; });
+}
+
+/* ───────── portée du Directeur de groupe scolaire (écoles du groupe approuvé) ───────── */
+function dirPool(u){
+  if(!u||u.role!=='directeur') return null;
+  var me=rid(u.structure_val),q=Q(ecoleById(me));
+  return (q&&q.type==='groupe'&&(q.groupe_ecoles||[]).length)?[me].concat(q.groupe_ecoles):null;
+}
+function wrapScope(){
+  wrap('getScopeEcoles',function(o){ return function(){
+    var b=o.apply(this,arguments),p=dirPool(cu()); if(!p) return b;
+    var have={}; b.forEach(function(e){ have[e.id]=1; });
+    return b.concat((DBo().ecoles||[]).filter(function(e){ return p.indexOf(e.id)>=0&&!have[e.id]; }));
+  }; });
+  wrap('getScopeEleves',function(o){ return function(){
+    var b=o.apply(this,arguments),p=dirPool(cu()); if(!p) return b;
+    var have={}; b.forEach(function(e){ have[e.id]=1; });
+    return b.concat((DBo().eleves||[]).filter(function(e){ return p.indexOf(e.ecole_id)>=0&&!have[e.id]; }));
+  }; });
+  wrap('getScopeUsers',function(o){ return function(){
+    var b=o.apply(this,arguments),p=dirPool(cu()); if(!p) return b;
+    var have={}; b.forEach(function(x){ have[x.login]=1; });
+    return b.concat((DBo().users||[]).filter(function(x){ return isTeacher(x)&&p.indexOf(rid(x.ecole_val))>=0&&!have[x.login]; }));
+  }; });
+  wrap('updateStructureFields',function(o){ return function(){
+    var x=o.apply(this,arguments);
+    try{
+      var u=cu(),p=dirPool(u),sel=document.getElementById('new-ecole-user');
+      if(u&&p&&sel){
+        sel.innerHTML=p.map(function(id){ return '<option value="'+esc(id)+'">'+esc(ecoleNom(id))+'</option>'; }).join('');
+        sel.disabled=false; sel.value=rid(u.structure_val);
+      }
+    }catch(e){}
+    return x;
+  }; });
+}
+
+/* ───────── interface ───────── */
+function typeLabel(q){ return q?(TYPES[q.type]||q.type):'École (quota historique)'; }
+function statusBadge(d){
+  if(!d) return '';
+  var m={attente:['#FEF3C7','#92400E','⏳ en attente SA'],approuvee:['#DCFCE7','#166534','✅ approuvée'],refusee:['#FEE2E2','#991B1B','⛔ refusée']}[d.statut]||['#E2E8F0','#334155',d.statut];
+  return '<span style="background:'+m[0]+';color:'+m[1]+';border-radius:10px;padding:1px 8px;font-size:10px;">'+m[2]+' · '+d.n+'</span>';
+}
+function ensureCard(){
+  var page=document.getElementById('page-comptes'); if(!page) return null;
+  var c=document.getElementById('card-quota-adj'); if(c) return c;
+  c=document.createElement('div'); c.id='card-quota-adj'; c.className='card'; c.style.display='none';
+  c.innerHTML='<div class="card-header"><h3>📨 Nombre d’adjoints &amp; groupes scolaires</h3></div>'+
+    '<div style="padding:8px 16px 0;color:#64748B;font-size:12px;">Avant de créer les comptes adjoints, indiquez le nombre d’adjoints nécessaire (6 à 18) et le type d’organisation. Le Super Administrateur approuve la demande. Sans demande, la limite reste de 6 adjoints par école.</div>'+
+    '<div style="padding:8px 16px;"><input type="search" id="pgq-q" placeholder="🔍 Rechercher une école" style="width:100%;max-width:340px;padding:7px 10px;border:1px solid #CBD5E1;border-radius:6px;"></div><div id="pgq-body" style="padding:0 16px 12px;"></div>';
+  var anchor=document.getElementById('card-affectations')||document.getElementById('card-adjoints');
+  page.insertBefore(c,anchor?anchor.nextSibling:page.firstChild);
+  c.addEventListener('click',function(ev2){
+    var b=ev2.target.closest('[data-pgq]'); if(!b) return;
+    var a=b.getAttribute('data-pgq'),id=b.getAttribute('data-e'),r;
+    if(a==='req') openForm(id,false);
+    else if(a==='fix') openForm(id,true);
+    else if(a==='ok'){ r=decide(id,'approuvee'); notif(r.ok?'✅ Quota approuvé':'⛔ '+r.error,r.ok?'success':'error'); render(); }
+    else if(a==='no'){ var n=prompt('Motif du refus (facultatif) :',''); if(n===null) return; r=decide(id,'refusee',{note:n}); notif(r.ok?'Demande refusée':'⛔ '+r.error,r.ok?'info':'error'); render(); }
+  });
+  c.querySelector('#pgq-q').addEventListener('input',render);
+  return c;
+}
+function schoolsInView(u){
+  var E=DBo().ecoles||[];
+  if(isSA(u)) return E;
+  if(u.role==='correspondant'){ var ids=scopeIds(); return E.filter(function(e){ return ids[e.id]; }); }
+  if(u.role==='directeur'){ var m=ecoleById(rid(u.structure_val)); return m?[m]:[]; }
+  return [];
+}
+function render(){
+  var u=cu(),c=ensureCard(); if(!c) return;
+  if(!(isSA(u)||(u&&(u.role==='correspondant'||u.role==='directeur')))){ c.style.display='none'; return; }
+  c.style.display='block';
+  var q=(document.getElementById('pgq-q')||{value:''}).value.toLowerCase().trim(),h='';
+  if(isSA(u)){
+    var P=pending();
+    h+='<div style="font-weight:600;margin:4px 0;">Demandes en attente ('+P.length+')</div>';
+    h+=P.length?'<div class="table-wrap"><table><thead><tr><th>École</th><th>Demandeur</th><th>Type</th><th>Adjoints</th><th>Dir.</th><th>Motif</th><th></th></tr></thead><tbody>'+P.map(function(e){
+      var d=e.quota_adj_demande;
+      return '<tr><td><b>'+esc(e.nom)+'</b>'+(d.groupe_ecoles.length?'<br><small>+ '+esc(d.groupe_ecoles.map(ecoleNom).join(', '))+'</small>':'')+'</td><td>'+esc(d.par_nom||d.par)+'<br><small>'+esc(d.par_role)+'</small></td><td>'+esc(TYPES[d.type]||d.type)+'</td><td><b>'+d.n+'</b> (actuel '+count(e.id)+'/'+limit(e.id)+')</td><td>'+d.directeurs+'</td><td style="max-width:180px;">'+esc(d.motif)+'</td>'+
+        '<td style="white-space:nowrap;"><button class="btn btn-primary btn-sm" data-pgq="ok" data-e="'+esc(e.id)+'">✅ Approuver</button> <button class="btn btn-secondary btn-sm" data-pgq="fix" data-e="'+esc(e.id)+'">✏️ Ajuster</button> <button class="btn btn-secondary btn-sm" data-pgq="no" data-e="'+esc(e.id)+'">⛔</button></td></tr>';
+    }).join('')+'</tbody></table></div>':'<p style="color:#64748B;font-size:12px;margin:2px 0 10px;">Aucune demande en attente.</p>';
+    h+='<div style="font-weight:600;margin:10px 0 4px;">Quotas des écoles</div>';
+  }
+  var list=schoolsInView(u).filter(function(e){ return !q||String(e.nom||'').toLowerCase().indexOf(q)>=0; });
+  list.sort(function(a,b){ return (b.quota_adj_demande&&b.quota_adj_demande.statut==='attente'?1:0)-(a.quota_adj_demande&&a.quota_adj_demande.statut==='attente'?1:0)||String(a.nom).localeCompare(String(b.nom),'fr'); });
+  var tot=list.length; list=list.slice(0,60);
+  h+=list.length?'<div class="table-wrap"><table><thead><tr><th>École</th><th>Organisation</th><th>Adjoints</th><th>Directeurs</th><th>Demande</th><th></th></tr></thead><tbody>'+list.map(function(e){
+    var qa=Q(e),can=canRequest(u,e.id);
+    return '<tr><td><b>'+esc(e.nom)+'</b>'+(qa&&qa.groupe_ecoles&&qa.groupe_ecoles.length?'<br><small>Groupe : + '+esc(qa.groupe_ecoles.map(ecoleNom).join(', '))+'</small>':'')+'</td><td>'+esc(typeLabel(qa))+'</td><td><b>'+label(e.id)+'</b>'+(qa?'':'<br><small style="color:#94A3B8;">quota par défaut</small>')+'</td><td>'+(qa?qa.directeurs_max:'—')+'</td><td>'+statusBadge(e.quota_adj_demande)+'</td><td>'+
+      (can?'<button class="btn btn-secondary btn-sm" data-pgq="'+(isSA(u)?'fix':'req')+'" data-e="'+esc(e.id)+'">'+(isSA(u)?'⚙️ Fixer':'📨 Demander plus d’adjoints')+'</button>':'')+'</td></tr>';
+  }).join('')+'</tbody></table></div>'+(tot>60?'<p style="font-size:11px;color:#64748B;">'+tot+' écoles — affinez la recherche.</p>':''):'<p style="color:#64748B;font-size:12px;">Aucune école dans votre périmètre.</p>';
+  document.getElementById('pgq-body').innerHTML=h;
+}
+function openForm(ecoleId,direct){
+  var u=cu(),ec=ecoleById(ecoleId); if(!ec) return;
+  var base=(direct||!ec.quota_adj_demande||ec.quota_adj_demande.statut!=='attente')?(Q(ec)||{}):ec.quota_adj_demande;
+  if(direct&&ec.quota_adj_demande&&ec.quota_adj_demande.statut==='attente') base=ec.quota_adj_demande;
+  var cur={n:base.n||base.max||Math.max(DEF,count(ec.id)),directeurs:base.directeurs||base.directeurs_max||1,type:base.type||'simple',groupe:(base.groupe_ecoles||[]).slice(),motif:base.motif||''};
+  var S=schoolsInView(u).filter(function(e){ return e.id!==ec.id&&(e.iepp||'')===(ec.iepp||''); }).sort(function(a,b){ return String(a.nom).localeCompare(String(b.nom),'fr'); });
+  if(isSA(u)) S=(DBo().ecoles||[]).filter(function(e){ return e.id!==ec.id&&(e.iepp||'')===(ec.iepp||''); }).sort(function(a,b){ return String(a.nom).localeCompare(String(b.nom),'fr'); });
+  if(u.role==='directeur') S=(DBo().ecoles||[]).filter(function(e){ return e.id!==ec.id&&(e.iepp||'')===(ec.iepp||''); }).sort(function(a,b){ return String(a.nom).localeCompare(String(b.nom),'fr'); });
+  var old=document.getElementById('pgq-form'); if(old) old.remove();
+  var d=document.createElement('div'); d.id='pgq-form';
+  d.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99995;display:flex;align-items:center;justify-content:center;padding:14px;overflow:auto;';
+  var fld='width:100%;padding:8px;border:1px solid #CBD5E1;border-radius:6px;margin-top:3px;';
+  var dl='<datalist id="pgq-dl">'+S.map(function(e){ return '<option value="'+esc(e.nom)+'"></option>'; }).join('')+'</datalist>';
+  function opts(arr,sel){ return arr.map(function(x){ return '<option value="'+x[0]+'"'+(String(sel)===String(x[0])?' selected':'')+'>'+x[1]+'</option>'; }).join(''); }
+  var nOpts=[];for(var i=MIN;i<=MAXN;i++) nOpts.push([i,i+' adjoints']);
+  d.innerHTML='<div style="background:#fff;border-radius:12px;max-width:480px;width:100%;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3);">'+
+    '<h3 style="margin:0 0 4px;">'+(direct?'⚙️ Fixer le quota':'📨 Demande d’adjoints')+'</h3><div style="color:#64748B;font-size:12px;margin-bottom:8px;"><b>'+esc(ec.nom)+'</b> · actuellement '+label(ec.id)+(direct?'':' · à approuver par le Super Administrateur')+'</div>'+dl+
+    '<label style="display:block;font-size:12px;margin-bottom:8px;">Type d’organisation<select id="pgq-type" style="'+fld+'">'+opts(Object.keys(TYPES).map(function(k){ return [k,TYPES[k]]; }),cur.type)+'</select></label>'+
+    '<div style="display:flex;gap:8px;"><label style="flex:1;font-size:12px;">Nombre d’adjoints<select id="pgq-n" style="'+fld+'">'+opts(nOpts,cur.n)+'</select></label>'+
+    '<label style="flex:1;font-size:12px;">Directeurs(trices)<select id="pgq-dir" style="'+fld+'">'+opts([[1,'1 Directeur(trice)'],[2,'2 Directeurs(trices)'],[3,'3 Directeurs(trices)']],cur.directeurs)+'</select></label></div>'+
+    '<div id="pgq-grp" style="display:none;margin-top:8px;font-size:12px;">Autres écoles du groupe (1 ou 2, même IEPP)'+
+    '<input id="pgq-g1" list="pgq-dl" style="'+fld+'" placeholder="École 2" value="'+esc(cur.groupe[0]?ecoleNom(cur.groupe[0]):'')+'"><input id="pgq-g2" list="pgq-dl" style="'+fld+'" placeholder="École 3 (facultatif)" value="'+esc(cur.groupe[1]?ecoleNom(cur.groupe[1]):'')+'"></div>'+
+    '<label style="display:block;font-size:12px;margin-top:8px;">Motif / précisions<textarea id="pgq-motif" rows="2" style="'+fld+'">'+esc(cur.motif)+'</textarea></label>'+
+    '<div id="pgq-err" style="color:#B91C1C;font-size:12px;min-height:16px;"></div>'+
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;"><button class="btn btn-secondary btn-sm" data-pgqf="x">Annuler</button><button class="btn btn-primary btn-sm" data-pgqf="ok">'+(direct?'Enregistrer':'Envoyer la demande')+'</button></div></div>';
+  document.body.appendChild(d);
+  var tsel=d.querySelector('#pgq-type'),grp=d.querySelector('#pgq-grp');
+  function tog(){ grp.style.display=tsel.value==='groupe'?'':'none'; if(tsel.value==='groupe'&&parseInt(d.querySelector('#pgq-n').value,10)<MIN_GROUPE) d.querySelector('#pgq-n').value=String(MIN_GROUPE); }
+  tsel.addEventListener('change',tog); tog();
+  d.addEventListener('click',function(ev2){
+    var b=ev2.target.closest('[data-pgqf]'); if(!b){ if(ev2.target===d) d.remove(); return; }
+    if(b.getAttribute('data-pgqf')==='x'){ d.remove(); return; }
+    var er=d.querySelector('#pgq-err'),gr=[];
+    if(tsel.value==='groupe'){
+      var bad=false;
+      ['pgq-g1','pgq-g2'].forEach(function(id){ var t=d.querySelector('#'+id).value.trim(); if(!t) return; var m=S.filter(function(e){ return e.nom===t; })[0]; if(m) gr.push(m.id); else bad=true; });
+      if(bad){ er.textContent='Choisissez les écoles du groupe dans la liste proposée.'; return; }
+    }
+    var p={n:d.querySelector('#pgq-n').value,directeurs:d.querySelector('#pgq-dir').value,type:tsel.value,groupe_ecoles:gr,motif:d.querySelector('#pgq-motif').value};
+    var r=direct?setDirect(ec.id,p):request(ec.id,p);
+    if(!r.ok){ er.textContent=r.error; return; }
+    d.remove(); notif(direct?'✅ Quota enregistré':'📨 Demande envoyée au Super Administrateur','success'); render(); try{ if(typeof renderAdjoints==='function') renderAdjoints(); }catch(e){}
+  });
+}
+window.pgqOpenRequest=function(){ var u=cu(); if(u&&u.role==='directeur') openForm(rid(u.structure_val),false); };
+
+function wrapAdjoints(){
+  wrap('renderAdjoints',function(o){ return function(){
+    var x=o.apply(this,arguments);
+    try{
+      var u=cu(),box=document.getElementById('section-adjoints'); if(!u||u.role!=='directeur'||!box) return x;
+      var id=rid(u.structure_val),ec=ecoleById(id),old=document.getElementById('pgq-adj'); if(old) old.remove();
+      var q=Q(ec),d=document.createElement('div'); d.id='pgq-adj'; d.style.cssText='margin-top:10px;padding:8px 10px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;font-size:12px;';
+      d.innerHTML='<b>Quota :</b> <b>'+label(id)+'</b> adjoints'+(q?'':' <i>(quota par défaut, sans demande approuvée)</i>')+' · '+esc(typeLabel(q))+(q&&q.groupe_ecoles&&q.groupe_ecoles.length?' ('+esc(q.groupe_ecoles.map(ecoleNom).join(', '))+')':'')+' '+statusBadge(ec&&ec.quota_adj_demande)+
+        ' <button class="btn btn-secondary btn-sm" style="margin-left:6px;" onclick="pgqOpenRequest()">📨 Demander plus d’adjoints</button>';
+      box.appendChild(d);
+    }catch(e){ console.error('[PGQ]',e); }
+    return x;
+  }; });
+  wrap('renderUsersList',function(o){ return function(){ var x=o.apply(this,arguments); try{ render(); }catch(e){} return x; }; });
+}
+
+var told=false;
+function tick(){
+  try{
+    wrapCreation(); wrapScope(); wrapAdjoints();
+    var p=document.getElementById('page-comptes'); if(p&&p.classList.contains('active')) render();
+    var u=cu(); if(isSA(u)&&!told){ var n=pending().length; if(n){ told=true; notif('📨 '+n+' demande(s) d’adjoints en attente de votre approbation (Comptes utilisateurs).','info'); } }
+  }catch(e){}
+}
+tick(); setTimeout(tick,1500); setInterval(tick,2500);
+
+window.PGQ={limit:limit,count:count,isFull:isFull,label:label,msgFull:msgFull,inPool:inPool,poolIds:poolIds,request:request,decide:decide,setDirect:setDirect,checkDirecteur:checkDirecteur,pending:pending,render:render,TYPES:TYPES,version:'3.2-quota-dev1'};
+console.log('✅ PGNEP : module « Quota d’adjoints / groupes scolaires » chargé');
 })();
 </script>
 
