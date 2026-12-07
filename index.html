@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.06.29">
+<meta name="pgnep-build" content="2026.12.07.31">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -5993,7 +5993,7 @@ function exportClasseCompletXLSX() {
   if (!eleves.length) { showNotif('Aucun élève dans votre classe', 'error'); return; }
   const ec     = DB.ecoles.find(x=>x.id===(u?u.ecole_val:''));
   const classe = u ? u.structure_val : 'Classe';
-  const evals  = ['composition1','composition2','composition3','composition4','examen_blanc1','examen_blanc2'];
+  const evals  = (window.PGCM2&&PGCM2.exportEvals) ? PGCM2.exportEvals(eleves) : ['composition1','composition2','composition3','composition4','examen_blanc1','examen_blanc2'];
 
   const wb = XLSX.utils.book_new();
 
@@ -34782,6 +34782,122 @@ tick(); setTimeout(tick,1500); setInterval(tick,2500);
 
 window.PGQ={limit:limit,count:count,isFull:isFull,label:label,msgFull:msgFull,inPool:inPool,poolIds:poolIds,request:request,decide:decide,setDirect:setDirect,checkDirecteur:checkDirecteur,pending:pending,render:render,refreshNav:refreshNav,TYPES:TYPES,version:'3.2-quota-dev1'};
 console.log('✅ PGNEP : module « Quota d’adjoints / groupes scolaires » chargé');
+})();
+</script>
+<script id="pgnep-cm2-evals">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-cm2-evals] — CM2 : Examen blanc 1 / Examen blanc 2 / Entrée en 6ème
+   100 % ADDITIF — aucune ligne existante modifiée, aucune note touchée.
+
+   CONSTAT : pour un élève de CM2, le menu « Type d'évaluation » proposait
+   « Composition 3 » / « Composition 4 » (barème CE/CM /170) et masquait les
+   Examens blancs et l'Entrée en 6ème, car la fonction d'origine
+   updateEvalOptions() n'était exécutée qu'avant le choix de l'élève.
+   Or, en CM2, les 3e et 4e évaluations SONT les Examens blancs 1 et 2
+   (E.T /50, A.E.M /50, ORTH /20, MATHS /50, EPS /20 = /190), suivis de
+   l'Entrée en 6ème (examen national, même barème /190, coefficient ×2).
+
+   CORRECTIF : à chaque changement d'élève / de classe / de page, les menus
+   d'évaluation sont réglés selon la classe :
+     • CM2   → Composition 1, Composition 2, Examen Blanc 1, Examen Blanc 2,
+               Entrée en 6ème ; « Composition 3/4 » masquées, sauf si l'élève
+               a déjà des notes saisies dans cette évaluation (conservées,
+               jamais supprimées ni converties) ;
+     • autres classes → Composition 1 à 4 ; Examens blancs / Entrée en 6ème
+               masqués (comportement d'origine) ;
+     • classe non précisée (toutes classes) → tout reste visible.
+   Les barèmes ne sont pas modifiés : le formulaire CM2 Examen blanc /
+   Entrée en 6ème comporte déjà EPS /20 et totalise /190.
+   Retirer ce bloc ramène exactement le comportement précédent.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGCM2) return;
+var EB=['examen_blanc1','examen_blanc2','entree6'], C34=['composition3','composition4'];
+function $(i){ return document.getElementById(i); }
+function DBo(){ try{ return (0,eval)('typeof DB!=="undefined"?DB:null')||{eleves:[],notes:[]}; }catch(e){ return {eleves:[],notes:[]}; } }
+function cu(){ try{ return (0,eval)('typeof currentUser!=="undefined"?currentUser:null'); }catch(e){ return null; } }
+function peutVoirEB(){ var u=cu(); return !!u&&['admin','directeur','instituteur','coordinateur','correspondant'].indexOf(u.role)>=0||(u&&u.login==='diomande'); }
+function eleveClasse(selId){
+  var s=$(selId); if(!s||!s.value) return null;
+  var e=(DBo().eleves||[]).filter(function(x){ return x.id===s.value; })[0]; return e?e.classe:null;
+}
+function hasNote(eleveId,ev){ return !!eleveId&&(DBo().notes||[]).some(function(n){ return n.eleve_id===eleveId&&n.eval_type===ev; }); }
+function dashClasse(){
+  try{
+    var u=cu(),r=u&&u.role;
+    if(r==='instituteur'||r==='benevole'){ var me=getCurrentUserData(); return me?me.structure_val:null; }
+    var L=getScopeEleves(),cl=[]; L.forEach(function(e){ if(cl.indexOf(e.classe)<0) cl.push(e.classe); });
+    return cl.length===1?cl[0]:(cl.indexOf('CM2')>=0?'CM2':null);
+  }catch(e){ return null; }
+}
+function apply(selId,classe,eleveId){
+  var s=$(selId); if(!s) return false; var changed=false;
+  Array.prototype.forEach.call(s.options,function(o){
+    var hide=false;
+    if(EB.indexOf(o.value)>=0) hide=!!classe&&!(classe==='CM2'&&peutVoirEB());
+    else if(C34.indexOf(o.value)>=0) hide=(classe==='CM2')&&!hasNote(eleveId,o.value);
+    else return;
+    o.style.display=hide?'none':''; o.disabled=hide; if(!hide){ o.style.color=''; o.style.fontStyle=''; }
+    if(hide&&s.value===o.value){ s.value=''; changed=true; }
+  });
+  return changed;
+}
+function applyAll(){
+  var ch=false;
+  try{
+    ch=apply('sel-eval',eleveClasse('sel-eleve'),($('sel-eleve')||{}).value)||ch;
+    apply('bul-eval',eleveClasse('bul-eleve'),($('bul-eleve')||{}).value);
+    var a=$('filt-res-classe'); apply('filt-res-eval',a&&a.value?a.value:null,null);
+    var b=$('rpt-classe'); apply('rpt-eval',b&&b.value?b.value:null,null);
+    apply('dash-liste-eval',dashClasse(),null);
+    if(ch&&typeof buildNoteForm==='function') buildNoteForm();
+  }catch(e){ console.warn('[PGCM2]',e); }
+}
+function wrap(name){
+  var o=window[name]; if(typeof o!=='function'||o.__pgcm2) return;
+  var w=function(){ var r=o.apply(this,arguments); try{ applyAll(); }catch(e){} return r; };
+  w.__pgcm2=1; window[name]=w; try{ (0,eval)(name+'=window.'+name); }catch(e){}
+}
+function hooks(){
+  ['onEleveSelect','populateSaisieEleves','updateEvalOptions','showPage','renderResultats','genBulletin','genRapport','renderDashListe'].forEach(wrap);
+  ['sel-eleve','bul-eleve','filt-res-classe','rpt-classe'].forEach(function(id){
+    var el=$(id); if(el&&!el.dataset.pgcm2){ el.dataset.pgcm2='1'; el.addEventListener('change',function(){ setTimeout(applyAll,0); }); }
+  });
+}
+
+/* Fenêtre « Compositions — CM2 » : ajoute la ligne d'information « Entrée en 6ème (origine) » */
+function enrichModal(){
+  try{
+    var tb=document.querySelector('.pgb-tb tbody'); if(!tb||tb.querySelector('[data-pgcm2-e6]')) return;
+    var title=document.body.innerHTML.indexOf('Compositions — CM2')>=0; if(!title) return;
+    var rows=tb.querySelectorAll('tr'); var hasEB2=false;
+    Array.prototype.forEach.call(rows,function(r){ if(/Examen Blanc 2/i.test(r.textContent)) hasEB2=r; });
+    if(!hasEB2) return;
+    var n=0; try{ var ids={}; getScopeEleves().forEach(function(e){ if(e.classe==='CM2') ids[e.id]=1; }); n=(DBo().notes||[]).filter(function(x){ return x.eval_type==='entree6'&&ids[x.eleve_id]; }).length; }catch(e){}
+    var tr=document.createElement('tr'); tr.setAttribute('data-pgcm2-e6','1');
+    tr.innerHTML='<td>Entrée en 6ème <span class="pgb-note">(origine · examen national)</span></td><td>/190</td><td>2</td><td>'+n+'</td><td></td>';
+    hasEB2.parentNode.insertBefore(tr,hasEB2.nextSibling);
+  }catch(e){}
+}
+function tick(){ hooks(); applyAll(); enrichModal(); }
+tick(); setTimeout(tick,1200); setInterval(tick,1500);
+/* Colonnes d'évaluation de l'export « classe complète » : CM2 → Examen blanc 1/2 + Entrée en 6ème
+   (à la place de Composition 3/4) ; Composition 3/4 conservées si des notes existent déjà (aucune perte). */
+function exportEvals(eleves){
+  var base=['composition1','composition2','composition3','composition4','examen_blanc1','examen_blanc2'];
+  try{
+    var L=eleves||[],nCM2=L.filter(function(e){ return e.classe==='CM2'; }).length;
+    if(!nCM2) return base;
+    if(nCM2<L.length) return base.concat(['entree6']);
+    var ids={}; L.forEach(function(e){ ids[e.id]=1; });
+    var N=DBo().notes||[],out=['composition1','composition2'];
+    C34.forEach(function(c){ if(N.some(function(n){ return n.eval_type===c&&ids[n.eleve_id]; })) out.push(c); });
+    return out.concat(['examen_blanc1','examen_blanc2','entree6']);
+  }catch(e){ return base; }
+}
+window.PGCM2={apply:apply,applyAll:applyAll,exportEvals:exportEvals,version:'3.2-cm2-evals'};
+console.log('✅ PGNEP : CM2 — Examens blancs / Entrée en 6ème (menus corrigés)');
 })();
 </script>
 
