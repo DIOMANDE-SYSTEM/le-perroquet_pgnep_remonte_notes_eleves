@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.07.31">
+<meta name="pgnep-build" content="2026.12.07.32">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -34831,6 +34831,15 @@ function dashClasse(){
     return cl.length===1?cl[0]:(cl.indexOf('CM2')>=0?'CM2':null);
   }catch(e){ return null; }
 }
+/* Classe par défaut quand aucun élève n'est encore choisi : classe de l'enseignant, ou classe unique du périmètre */
+function classeDefaut(){
+  try{
+    var u=cu(),r=u&&u.role;
+    if(r==='instituteur'||r==='benevole'){ var me=getCurrentUserData(); return me?me.structure_val:null; }
+    var L=getScopeEleves(),cl=[]; L.forEach(function(e){ if(cl.indexOf(e.classe)<0) cl.push(e.classe); });
+    return cl.length===1?cl[0]:null;
+  }catch(e){ return null; }
+}
 function apply(selId,classe,eleveId){
   var s=$(selId); if(!s) return false; var changed=false;
   Array.prototype.forEach.call(s.options,function(o){
@@ -34846,8 +34855,8 @@ function apply(selId,classe,eleveId){
 function applyAll(){
   var ch=false;
   try{
-    ch=apply('sel-eval',eleveClasse('sel-eleve'),($('sel-eleve')||{}).value)||ch;
-    apply('bul-eval',eleveClasse('bul-eleve'),($('bul-eleve')||{}).value);
+    ch=apply('sel-eval',eleveClasse('sel-eleve')||classeDefaut(),($('sel-eleve')||{}).value)||ch;
+    apply('bul-eval',eleveClasse('bul-eleve')||classeDefaut(),($('bul-eleve')||{}).value);
     var a=$('filt-res-classe'); apply('filt-res-eval',a&&a.value?a.value:null,null);
     var b=$('rpt-classe'); apply('rpt-eval',b&&b.value?b.value:null,null);
     apply('dash-liste-eval',dashClasse(),null);
