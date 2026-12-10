@@ -5,6 +5,38 @@ var VERSION = 'pgnep-v3.1-offline-1';
 var CACHE = VERSION;
 var CORE = ['./', 'index.html', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
+/* ══ AJOUT — mises à jour fiables (placé avant les écouteurs existants : il répond le premier) ══ */
+self.addEventListener('install', function () { self.skipWaiting(); });
+self.addEventListener('fetch', function (e) {
+  var req = e.request;
+  if (req.method !== 'GET') return;
+  var url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  /* contrôle de version : toujours le réseau, rien n'est gardé en cache */
+  if (url.searchParams.has('pgv')) {
+    e.stopImmediatePropagation();
+    e.respondWith(fetch(req.url, { cache: 'no-store' }));
+    return;
+  }
+  /* ouverture de la page ou « Mettre à jour » : version du serveur ; copie locale seulement hors ligne */
+  var page = req.mode === 'navigate';
+  if (!page && !(req.cache === 'reload' && /(\/|index\.html)$/.test(url.pathname))) return;
+  e.stopImmediatePropagation();
+  var secours = function () {
+    return caches.match('index.html').then(function (m) { return m || new Response('Hors ligne', { status: 503 }); });
+  };
+  e.respondWith(new Promise(function (res) {
+    var fini = false;
+    var finir = function (r) { if (!fini) { fini = true; res(r); } };
+    var t = setTimeout(function () { caches.match('index.html').then(function (m) { if (m) finir(m); }); }, 8000);
+    fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (r) {
+      clearTimeout(t);
+      if (r && r.ok && /(\/|index\.html)$/.test(url.pathname)) { var c = r.clone(); caches.open(CACHE).then(function (ca) { ca.put('index.html', c); }); }
+      finir(r);
+    }).catch(function () { clearTimeout(t); secours().then(finir); });
+  }));
+});
+
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) {
     return Promise.all(CORE.map(function (u) { return c.add(new Request(u, { cache: 'reload' })).catch(function () {}); }));

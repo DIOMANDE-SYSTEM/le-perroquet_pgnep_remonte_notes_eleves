@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.09.33">
+<meta name="pgnep-build" content="2026.12.10.01">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -35702,5 +35702,62 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
 })();
 </script>
 
+
+<!-- ══ MODULE ADDITIF : SAISIE DES NOTES ET BULLETINS SUR TÉLÉPHONE / TABLETTE — retirer ce bloc pour revenir à l'état précédent ══ -->
+<style id="pgnep-saisie-mobile">
+/* La colonne fixe (320px / 300px) ne laissait que quelques pixels au formulaire sur téléphone. */
+@media screen and (max-width:900px){
+  #page-saisie > div[style*="grid-template-columns"],
+  #page-bulletins > div[style*="grid-template-columns"]{grid-template-columns:minmax(0,1fr)!important;gap:12px!important}
+  #page-saisie > div > *, #page-bulletins > div > *{min-width:0}
+  #bulletin-preview{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  #page-saisie .card{padding:12px!important}
+  #note-form-card .notes-group{padding:12px}
+  #note-form-card .note-row{grid-template-columns:minmax(0,1fr) auto 104px;gap:8px}
+  #note-form-card .note-label{min-width:0;overflow-wrap:anywhere}
+  #note-form-card .note-input{width:100%;box-sizing:border-box;min-height:44px;font-size:16px} /* 16px : pas de zoom forcé sur iPhone */
+  #note-form-card .note-input::placeholder{font-size:12px}
+  #note-form-card .result-bar{flex-wrap:wrap;gap:8px;padding:14px}
+  #note-form-card .result-bar + div{flex-wrap:wrap}
+  #note-form-card .result-bar + div .btn{flex:1 1 140px;justify-content:center;min-height:46px}
+  #page-saisie .filter-select{min-height:44px;font-size:16px!important}
+}
+</style>
+
+<!-- ══ MODULE ADDITIF : MISE À JOUR ANNONCÉE À CHAQUE CONNEXION — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-maj-rappel">
+/* Tant qu'une version plus récente est en ligne, elle est annoncée une fois à chaque
+   ouverture de l'application et à chaque retour d'Internet. « Annuler » la masque
+   jusqu'à la connexion suivante. Aucune donnée (notes, élèves, comptes) n'est touchée. */
+(function(){
+  'use strict';
+  var VUE='pgnep_maj_vue';
+  function vue(){ try{ return sessionStorage.getItem(VUE)==='1'; }catch(e){ return false; } }
+  function marquer(v){ try{ v?sessionStorage.setItem(VUE,'1'):sessionStorage.removeItem(VUE); }catch(e){} }
+  function oublier(){ try{ localStorage.removeItem('pgnep_upd_dismissed'); localStorage.removeItem('pgnep_upd_applied'); }catch(e){} }
+  /* Les contrôles de version précédents ont pu laisser des copies entières de la page en cache : on les supprime. */
+  function purger(){
+    if(!window.caches) return;
+    caches.keys().then(function(noms){ noms.forEach(function(n){
+      if(n.indexOf('pgnep-')!==0) return;
+      caches.open(n).then(function(c){ c.keys().then(function(l){ l.forEach(function(q){ if(q.url.indexOf('pgv=')>-1) c['delete'](q); }); }); });
+    }); }).catch(function(){});
+  }
+  function verifier(){ if(window.pgnepCheckUpdate) window.pgnepCheckUpdate(); }
+
+  if(!vue()) oublier();                     /* nouvelle ouverture : l'annonce redevient possible */
+  window.addEventListener('offline',function(){ marquer(false); });
+  window.addEventListener('online',function(){
+    marquer(false); oublier();
+    var b=document.getElementById('pgnep-upd'); if(!b) setTimeout(verifier,1500);
+  });
+  window.addEventListener('load',function(){
+    purger();
+    new MutationObserver(function(){ if(document.getElementById('pgnep-upd')) marquer(true); })
+      .observe(document.body,{childList:true});
+    setTimeout(verifier,3000);
+  });
+})();
+</script>
 </body>
 </html>
