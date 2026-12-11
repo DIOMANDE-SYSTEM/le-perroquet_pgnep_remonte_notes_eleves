@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.10.01">
+<meta name="pgnep-build" content="2026.12.11.09">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -35757,6 +35757,1578 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
       .observe(document.body,{childList:true});
     setTimeout(verifier,3000);
   });
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : RATTACHEMENT DES ÉCOLES (corrections sans perte d'effectifs) — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-ecole-rattachement">
+/* Une même école saisie sur deux fiches (ancien nom / nom + code) laissait les élèves sur l'ancienne.
+   Ce module rattache élèves, comptes et notes à une seule fiche, après CONFIRMATION, avec copie de
+   sécurité (localStorage « pgnep_rattach_backup »). Aucun élève ni note n'est supprimé. */
+(function(){
+  'use strict';
+  if(window.PGRATT) return;
+  var COLS=['eleves','users','corbeille','notes'];
+  function me(){ try{ return getCurrentUserData(); }catch(e){ return null; } }
+  function isSA(u){ return !!u&&(u.role==='admin'||u.login==='diomande'); }
+  function nk(s){ return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[’`]/g,"'").replace(/\s+/g,' ').trim(); }
+  function nIepp(s){ return nk(s).replace(/^IEPP?\s+/,''); }
+  function nDrena(s){ return nk(s).replace(/^(DRENAET|DRENA|DREN)\s+/,''); }
+  function compat(a,b){ return !a||!b||a===b; }
+  function memeEcole(a,b){
+    return !!nk(a.nom) && nk(a.nom)===nk(b.nom) && compat(nIepp(a.iepp),nIepp(b.iepp)) && compat(nDrena(a.drena),nDrena(b.drena)) && compat(nk(a.code),nk(b.code));
+  }
+  function ecole(id){ return (DB.ecoles||[]).find(function(e){ return e.id===id; }); }
+  function nbEleves(id){ return (DB.eleves||[]).filter(function(e){ return e.ecole_id===id; }).length; }
+  function comptes(id){ return (DB.users||[]).filter(function(u){ return u.ecole_val===id||u.structure_val===id||u.ecole_id===id; }); }
+  function poids(e){ return (nk(e.code)?1000000:0)+(comptes(e.id).some(function(u){return u.role==='directeur';})?500000:0)+nbEleves(e.id); }
+  function envoyer(col,r){ try{ var id=r&&(col==='users'?r.login:r.id); if(id&&window._firebaseReady&&window._fb) return Promise.resolve(window._fb.set(col,id,r)).catch(function(e){console.warn('[PGRATT]',col,id,e);}); }catch(e){} return Promise.resolve(); }
+  function enregistrer(col){ try{ save(col); }catch(e){ console.warn(e); } }
+
+  /* Remplace l'ancien identifiant dans tous les champs « école » d'un enregistrement */
+  function remplacer(o,de,vers){
+    var n=false;
+    Object.keys(o).forEach(function(k){ if(k!=='id'&&k!=='anciens_ids'&&/ecole|structure_val/i.test(k)&&o[k]===de){ o[k]=vers; n=true; } });
+    return n;
+  }
+  /* Données des espaces (cahier journal, emplois du temps…) rangées sous « idEcole__classe » : copiées, jamais effacées */
+  function copierCles(de,vers){
+    Object.keys(localStorage).forEach(function(k){
+      if(k.indexOf('pgnep_')!==0||/^pgnep_(users|eleves|notes|ecoles|corbeille|rattach|dedup)/.test(k)) return;
+      try{
+        var o=JSON.parse(localStorage.getItem(k)), n=false;
+        if(!o||typeof o!=='object'||Array.isArray(o)) return;
+        Object.keys(o).forEach(function(c){ if(c.indexOf(de+'__')===0){ var d=vers+c.slice(de.length); if(!(d in o)){ o[d]=o[c]; n=true; } } });
+        if(n) localStorage.setItem(k,JSON.stringify(o));
+      }catch(e){}
+    });
+  }
+  function sauvegarde(src,dst){
+    try{
+      var k='pgnep_rattach_backup', a=JSON.parse(localStorage.getItem(k)||'[]');
+      a.push({le:new Date().toISOString(),de:src,vers:JSON.parse(JSON.stringify(dst)),
+        eleves:(DB.eleves||[]).filter(function(e){return e.ecole_id===src.id;}).map(function(e){return e.id;}),
+        comptes:comptes(src.id).map(function(u){return {login:u.login,ecole_val:u.ecole_val,structure_val:u.structure_val};})});
+      localStorage.setItem(k,JSON.stringify(a.slice(-10)));
+    }catch(e){ console.warn('[PGRATT] sauvegarde',e); }
+  }
+
+  function fusionner(srcId,dstId){
+    var dst=ecole(dstId); if(!dst||!srcId||srcId===dstId) return {eleves:0,comptes:0,fini:Promise.resolve()};
+    var src=ecole(srcId)||{id:srcId};
+    sauvegarde(src,dst);
+    var avant={eleves:nbEleves(srcId),comptes:comptes(srcId).length}, aEnvoyer=[];
+    ['nom','code','iepp','drena','secteur'].forEach(function(k){ if(!dst[k]&&src[k]) dst[k]=src[k]; });
+    var al=(dst.anciens_ids||[]).concat(src.anciens_ids||[],[srcId]);
+    dst.anciens_ids=al.filter(function(x,i){ return x!==dstId&&al.indexOf(x)===i; });
+    COLS.forEach(function(col){
+      var change=false;
+      (DB[col]||[]).forEach(function(r){
+        if(!r||!remplacer(r,srcId,dstId)) return;
+        if(col==='eleves'){ r.nom_ecole=dst.nom; r.iepp=dst.iepp||r.iepp; r.drena=dst.drena||r.drena; }
+        if(col==='users'){ if(r.ecole_nom) r.ecole_nom=dst.nom; if(r.iepp&&dst.iepp&&nIepp(r.iepp)===nIepp(dst.iepp)) r.iepp=dst.iepp; }
+        change=true; aEnvoyer.push([col,r]);
+      });
+      if(change) enregistrer(col);
+    });
+    copierCles(srcId,dstId);
+    DB.ecoles=DB.ecoles.filter(function(e){ return e.id!==srcId; });
+    enregistrer('ecoles');
+    var fini=aEnvoyer.reduce(function(p,x){ return p.then(function(){ return envoyer(x[0],x[1]); }); },envoyer('ecoles',dst))
+      .then(function(){ if(window._firebaseReady&&window._fb&&window._fb.del) return Promise.resolve(window._fb.del('ecoles',srcId)).catch(function(){}); });
+    return {eleves:avant.eleves,comptes:avant.comptes,fini:fini};
+  }
+
+  /* Une ancienne fiche déjà fusionnée qui revient d'un autre appareil est rattachée à nouveau, sans question */
+  function suivreAnciens(){
+    if(typeof DB==='undefined'||!me()) return;
+    (DB.ecoles||[]).slice().forEach(function(dst){
+      (dst.anciens_ids||[]).forEach(function(a){
+        if(a!==dst.id && ecole(dst.id) && (ecole(a)||nbEleves(a)||comptes(a).length)) fusionner(a,dst.id);
+      });
+    });
+  }
+
+  /* Écoles présentes en double (le directeur ne voit que la sienne) */
+  function doubles(){
+    var u=me(); if(!u||!(isSA(u)||u.role==='directeur')) return [];
+    var l=(DB.ecoles||[]).slice().sort(function(a,b){ return poids(b)-poids(a); }), pris={}, res=[];
+    var mienne=u.role==='directeur'?ecole(resolveEcoleId(u.structure_val)):null;
+    l.forEach(function(dst){
+      if(pris[dst.id]) return;
+      l.forEach(function(src){
+        if(src===dst||pris[src.id]||!memeEcole(dst,src)) return;
+        if(!nbEleves(src.id)&&!comptes(src.id).length&&!nbEleves(dst.id)) return;
+        pris[src.id]=1;
+        if(u.role==='directeur'&&!(mienne&&(mienne===dst||mienne===src))) return;
+        res.push({src:src,dst:dst});
+      });
+    });
+    return res;
+  }
+  function rafraichir(){ ['updateStats','renderEcoles','renderDashboard','renderEleves','populateSaisieEleves'].forEach(function(f){ try{ if(typeof window[f]==='function') window[f](); }catch(e){} }); }
+  function fiche(e){ return '« '+(e.nom||e.id)+' » (code '+(e.code||'aucun')+', IEPP '+(e.iepp||'—')+') : '+nbEleves(e.id)+' élève(s), '+comptes(e.id).length+' compte(s)'; }
+  function demander(src,dst){
+    if(!confirm('Rattacher la fiche\n'+fiche(src)+'\n\nà la fiche\n'+fiche(dst)+' ?\n\nLes élèves, leurs notes et les comptes sont conservés. Seule la fiche d’école en double disparaît.')) return false;
+    var r=fusionner(src.id,dst.id);
+    rafraichir();
+    r.fini.then(function(){ showNotif('✅ '+r.eleves+' élève(s) et '+r.comptes+' compte(s) rattachés à '+dst.nom,'success'); });
+    return true;
+  }
+
+  function bandeau(){
+    var d=doubles(), b=document.getElementById('pgratt-bandeau');
+    d=d.filter(function(x){ try{ return !sessionStorage.getItem('pgratt_'+x.src.id); }catch(e){ return true; } });
+    if(!d.length){ if(b) b.remove(); return; }
+    var x=d[0];
+    if(b){ if(b.getAttribute('data-src')===x.src.id) return; b.remove(); }
+    b=document.createElement('div'); b.id='pgratt-bandeau'; b.setAttribute('data-src',x.src.id);
+    b.style.cssText='position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:100001;width:min(620px,calc(100% - 20px));box-sizing:border-box;background:#fff7ed;border:2px solid #F77F00;border-radius:14px;padding:12px 14px;font-size:13px;color:#7c2d12;box-shadow:0 8px 28px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;flex-wrap:wrap';
+    var t=document.createElement('div'); t.style.cssText='flex:1 1 220px';
+    t.textContent='⚠️ L’école « '+x.dst.nom+' » existe en deux fiches : '+nbEleves(x.src.id)+' élève(s) sur l’une, '+nbEleves(x.dst.id)+' sur l’autre.';
+    var ok=document.createElement('button'); ok.className='btn btn-primary btn-sm'; ok.textContent='🔗 Rattacher';
+    ok.onclick=function(){ if(demander(x.src,x.dst)) b.remove(); };
+    var no=document.createElement('button'); no.className='btn btn-secondary btn-sm'; no.textContent='Plus tard';
+    no.onclick=function(){ try{ sessionStorage.setItem('pgratt_'+x.src.id,'1'); }catch(e){} b.remove(); };
+    b.appendChild(t); b.appendChild(ok); b.appendChild(no); document.body.appendChild(b);
+  }
+
+  /* Outil manuel du Super administrateur : écoles aux noms différents, ou élèves dont la fiche école n'existe plus */
+  function choix(){
+    var ids={}; (DB.ecoles||[]).forEach(function(e){ ids[e.id]=1; });
+    (DB.eleves||[]).forEach(function(e){ if(e.ecole_id) ids[e.ecole_id]=1; });
+    return Object.keys(ids).map(function(id){ var e=ecole(id); return {id:id,existe:!!e,txt:(e?e.nom+(e.code?' ['+e.code+']':' [sans code]')+(e.iepp?' · '+e.iepp:''):'(fiche disparue) '+id)+' — '+nbEleves(id)+' élève(s)'}; })
+      .sort(function(a,b){ return a.txt.localeCompare(b.txt,'fr'); });
+  }
+  function outil(){
+    var m=document.createElement('div'); m.id='pgratt-outil';
+    m.style.cssText='position:fixed;inset:0;z-index:100003;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:12px';
+    var c=document.createElement('div'); c.style.cssText='background:#fff;border-radius:14px;padding:18px;width:min(560px,100%);max-height:90vh;overflow:auto';
+    c.innerHTML='<h3 style="margin:0 0 12px">🔗 Rattacher des élèves à la bonne école</h3><label>Fiche à vider (ancienne)</label><select class="filter-select" id="pgratt-src" style="width:100%;margin:4px 0 12px;padding:10px"></select><label>Fiche à conserver (correcte)</label><select class="filter-select" id="pgratt-dst" style="width:100%;margin:4px 0 16px;padding:10px"></select><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-secondary" id="pgratt-x">Fermer</button><button class="btn btn-primary" id="pgratt-go">Rattacher</button></div>';
+    m.appendChild(c); document.body.appendChild(m);
+    var s=c.querySelector('#pgratt-src'), d=c.querySelector('#pgratt-dst');
+    s.add(new Option('-- Choisir --','')); d.add(new Option('-- Choisir --',''));
+    choix().forEach(function(o){ s.add(new Option(o.txt,o.id)); if(o.existe) d.add(new Option(o.txt,o.id)); });
+    c.querySelector('#pgratt-x').onclick=function(){ m.remove(); };
+    c.querySelector('#pgratt-go').onclick=function(){
+      var a=s.value, b=d.value; if(!a||!b||a===b){ showNotif('Choisissez deux fiches différentes','error'); return; }
+      if(demander(ecole(a)||{id:a,nom:a},ecole(b))) m.remove();
+    };
+  }
+  function bouton(){
+    var p=document.getElementById('page-ecoles'), b=document.getElementById('pgratt-btn');
+    if(!isSA(me())){ if(b) b.remove(); return; }
+    if(!p||b) return;
+    var h=p.querySelector('#table-ecoles'); h=h&&h.closest('.card'); h=h&&h.querySelector('.card-header');
+    if(!h) return;
+    b=document.createElement('button'); b.id='pgratt-btn'; b.type='button'; b.className='btn btn-orange btn-sm'; b.textContent='🔗 Rattacher des élèves'; b.onclick=outil; h.appendChild(b);
+  }
+
+  /* Correction d'une fiche : ce qui était relié par le nom, le code, l'IEPP ou la DRENAET suit la correction */
+  function wrapEcole(){
+    var o=window.saveEcole; if(typeof o!=='function') return;
+    window.saveEcole=function(){
+      var idx=(typeof editingEcoleIdx!=='undefined')?editingEcoleIdx:null;
+      var av=(idx!==null&&DB.ecoles[idx])?Object.assign({},DB.ecoles[idx]):null;
+      var r=o.apply(this,arguments);
+      try{
+        var ap=av&&ecole(av.id);
+        if(ap){
+          var anciens=[nk(av.nom),nk(av.code)].filter(Boolean);
+          var seul=function(k,v){ return !DB.ecoles.some(function(e){ return e.id!==ap.id&&nk(e[k])===nk(v); }); };
+          var envois=[], ce=false, cu=false;
+          (DB.eleves||[]).forEach(function(e){
+            var lie=e.ecole_id===ap.id||anciens.indexOf(nk(e.ecole_id))>-1; if(!lie) return;
+            e.ecole_id=ap.id; e.nom_ecole=ap.nom; if(ap.iepp) e.iepp=ap.iepp; if(ap.drena) e.drena=ap.drena; ce=true; envois.push(['eleves',e]);
+          });
+          (DB.users||[]).forEach(function(u){
+            var n=false;
+            ['ecole_val','structure_val'].forEach(function(k){ if(u[k]&&u[k]!==ap.id&&anciens.indexOf(nk(u[k]))>-1){ u[k]=ap.id; n=true; } });
+            if(av.iepp&&ap.iepp&&av.iepp!==ap.iepp&&u.structure_val===av.iepp&&seul('iepp',av.iepp)){ u.structure_val=ap.iepp; n=true; }
+            if(av.drena&&ap.drena&&av.drena!==ap.drena&&u.structure_val===av.drena&&seul('drena',av.drena)){ u.structure_val=ap.drena; n=true; }
+            if(n){ cu=true; envois.push(['users',u]); }
+          });
+          if(ce) enregistrer('eleves'); if(cu) enregistrer('users');
+          envois.reduce(function(p,x){ return p.then(function(){ return envoyer(x[0],x[1]); }); },Promise.resolve());
+          rafraichir();
+        }
+        setTimeout(bandeau,500);
+      }catch(e){ console.warn('[PGRATT] saveEcole',e); }
+      return r;
+    };
+  }
+
+  /* Correction d'un élève : jamais détaché de son école parce qu'un champ est resté vide */
+  function wrapEleve(){
+    var o=window.saveEleve; if(typeof o!=='function') return;
+    window.saveEleve=function(){
+      var i=(typeof editingEleveIdx!=='undefined')?editingEleveIdx:null;
+      var av=(i!==null&&DB.eleves[i])?Object.assign({},DB.eleves[i]):null;
+      var r=o.apply(this,arguments);
+      try{
+        var ap=av&&(DB.eleves||[]).find(function(e){ return e.id===av.id; });
+        if(ap){
+          var n=false;
+          if(ecole(av.ecole_id)&&!ecole(ap.ecole_id)){ ap.ecole_id=av.ecole_id; n=true; }
+          ['classe','drena','iepp','nom_ecole'].forEach(function(k){ if(!ap[k]&&av[k]){ ap[k]=av[k]; n=true; } });
+          if(n){ enregistrer('eleves'); envoyer('eleves',ap); rafraichir(); }
+        }
+      }catch(e){ console.warn('[PGRATT] saveEleve',e); }
+      return r;
+    };
+    try{ (0,eval)('saveEleve=window.saveEleve'); }catch(e){}
+  }
+
+  /* « Niakara » et « IEPP NIAKARA » désignent la même circonscription */
+  function wrapPerimetre(){
+    var o=window.getScopeEcoles; if(typeof o!=='function') return;
+    window.getScopeEcoles=function(){
+      var r=o.apply(this,arguments)||[], u=me();
+      if(!u||!u.structure_val) return r;
+      var f=u.role==='correspondant'?['iepp',nIepp]:u.role==='coordinateur'?['drena',nDrena]:null;
+      if(!f) return r;
+      var v=f[1](u.structure_val), plus=(DB.ecoles||[]).filter(function(e){ return r.indexOf(e)<0&&f[1](e[f[0]])===v; });
+      return plus.length?r.concat(plus):r;
+    };
+  }
+
+  window.addEventListener('load',function(){
+    setTimeout(function(){
+      wrapEcole(); wrapEleve(); wrapPerimetre();
+      setInterval(function(){ try{ if(!me()) return; suivreAnciens(); bandeau(); bouton(); }catch(e){ console.warn('[PGRATT]',e); } },4000);
+    },2000);
+  });
+  window.PGRATT={fusionner:fusionner,doubles:doubles,memeEcole:memeEcole,outil:outil};
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : GESTION DES ÉLÈVES — AFFICHER ET COCHER TOUTES LES PAGES — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-toutes-pages">
+(function(){
+  'use strict';
+  var BASE=12, taille=BASE;
+  function nb(total){ return taille===0?Math.max(total,1):taille; }
+  function filtres(){ return getElevesFiltres(); }
+
+  function installer(){
+    var rendu=window.renderEleves, pag=window.renderPag;
+    if(typeof rendu!=='function'||typeof pag!=='function') return;
+    window.renderEleves=function(){
+      if(taille===BASE){ var r0=rendu.apply(this,arguments); libelle(); return r0; }
+      var gf=window.getElevesFiltres;
+      window.getElevesFiltres=function(){
+        var d=gf.apply(this,arguments).slice(), n=nb(d.length);
+        if(elevesPage*n>=d.length) elevesPage=0;
+        d.slice=function(){ if(arguments.length!==2) return Array.prototype.slice.apply(this,arguments); return Array.prototype.slice.call(this,elevesPage*n,(elevesPage+1)*n); };
+        return d;
+      };
+      try{ return rendu.apply(this,arguments); } finally { window.getElevesFiltres=gf; libelle(); }
+    };
+    window.renderPag=function(key,total,pg,onPage){
+      if(key!=='eleves'||taille===BASE) return pag.apply(this,arguments);
+      var info=document.getElementById('pag-info-eleves'), btns=document.getElementById('pag-btns-eleves');
+      if(!info||!btns) return;
+      var n=nb(total), pages=Math.ceil(total/n)||1;
+      info.textContent=(total?pg*n+1:0)+'–'+Math.min((pg+1)*n,total)+' sur '+total+' entrée'+(total>1?'s':'');
+      btns.innerHTML='';
+      if(pages<2) return;
+      var aller=function(p,t,off,actif){ var b=document.createElement('button'); b.className='pag-btn'+(actif?' active':''); b.textContent=t; b.disabled=off; b.onclick=function(){ elevesPage=p; window.renderEleves(); }; btns.appendChild(b); };
+      aller(pg-1,'‹',pg===0);
+      var st=Math.max(0,pg-2), en=Math.min(pages-1,st+4);
+      for(var i=st;i<=en;i++) aller(i,String(i+1),false,i===pg);
+      aller(pg+1,'›',pg>=pages-1);
+    };
+    try{ (0,eval)('renderEleves=window.renderEleves;renderPag=window.renderPag'); }catch(e){}
+
+    /* Garde-fou : une suppression qui dépasse la page affichée demande une seconde confirmation */
+    var sup=window.deleteSelectedEleves;
+    if(typeof sup==='function'){
+      window.deleteSelectedEleves=function(){
+        var n=selectedEleveIds.size;
+        if(n>BASE && prompt('Vous allez supprimer '+n+' élèves (plusieurs pages).\nPour continuer, tapez le nombre '+n+' :')!==String(n)) return;
+        return sup.apply(this,arguments);
+      };
+    }
+  }
+
+  function libelle(){
+    var b=document.getElementById('pgtp-tout'); if(b){ try{ b.textContent='☑ Cocher toutes les pages ('+filtres().length+')'; }catch(e){} }
+  }
+  function cocher(oui){
+    if(oui) filtres().forEach(function(e){ selectedEleveIds.add(String(e.id)); }); else selectedEleveIds.clear();
+    window.renderEleves();
+    try{ updateSelectedElevesUI(); }catch(e){}
+  }
+  function barre(){
+    var bar=document.getElementById('bulk-eleves-bar'); if(!bar||document.getElementById('pgtp-tout')) return;
+    var z=document.createElement('span'); z.style.cssText='display:inline-flex;gap:8px;flex-wrap:wrap;align-items:center';
+    z.innerHTML='<button type="button" class="btn btn-secondary btn-sm" id="pgtp-tout">☑ Cocher toutes les pages</button><button type="button" class="btn btn-secondary btn-sm" id="pgtp-rien">☐ Tout décocher</button><label style="font-size:12px;font-weight:600">Afficher <select class="filter-select" id="pgtp-taille"><option value="12">12 par page</option><option value="50">50 par page</option><option value="100">100 par page</option><option value="500">500 par page</option><option value="0">Toutes les pages</option></select></label>';
+    var apres=document.getElementById('selected-eleves-count');
+    bar.insertBefore(z,apres?apres.nextSibling:null);
+    bar.style.flexWrap='wrap';
+    document.getElementById('pgtp-tout').onclick=function(){ cocher(true); };
+    document.getElementById('pgtp-rien').onclick=function(){ cocher(false); };
+    document.getElementById('pgtp-taille').onchange=function(){
+      var v=+this.value, total=filtres().length;
+      if(v===0&&total>1000&&!confirm('Afficher '+total+' élèves d’un coup peut être lent, surtout sur téléphone. Continuer ?')){ this.value=String(taille); return; }
+      taille=v; elevesPage=0; window.renderEleves();
+    };
+    libelle();
+  }
+  window.addEventListener('load',function(){ setTimeout(function(){ installer(); barre(); },2200); });
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : EFFECTIF TOTAL DE L'ÉCOLE DANS LE COMPTE DU DIRECTEUR — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-effectif-ecole">
+/* Les comptes et élèves de LA MÊME école (même code, ou même nom et même IEPP) saisis sous une autre
+   écriture sont rattachés automatiquement à la fiche du Directeur. Rien n'est supprimé ; les anciennes
+   valeurs sont gardées dans localStorage « pgnep_effectif_backup ». */
+(function(){
+  'use strict';
+  function me(){ try{ return getCurrentUserData(); }catch(e){ return null; } }
+  function nk(s){ return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[’`]/g,"'").replace(/\s+/g,' ').trim(); }
+  function nIepp(s){ return nk(s).replace(/^IEPP?\s+/,''); }
+  function nDrena(s){ return nk(s).replace(/^(DRENAET|DRENA|DREN)\s+/,''); }
+  function compat(a,b){ return !a||!b||a===b; }
+  function ecole(id){ return (DB.ecoles||[]).find(function(e){ return e.id===id; }); }
+  /* Critère strict : jamais de rapprochement sur un nom approchant (« … 2 » reste une autre école) */
+  function meme(a,b){
+    if(!compat(nk(a.code),nk(b.code))||!compat(nDrena(a.drena),nDrena(b.drena))) return false;
+    if(nk(a.code)&&nk(a.code)===nk(b.code)) return true;
+    return !!nk(a.nom)&&nk(a.nom)===nk(b.nom)&&!!nIepp(a.iepp)&&nIepp(a.iepp)===nIepp(b.iepp);
+  }
+  function monEcole(u){ return u&&u.structure_val?ecole(resolveEcoleId(u.structure_val)):null; }
+
+  /* Toutes les écritures désignant l'école : fiches jumelles, code, nom */
+  function reference(ec){
+    var ids={}; (DB.ecoles||[]).forEach(function(e){ if(e.id!==ec.id&&meme(ec,e)) ids[e.id]=1; });
+    return function(val,fiche){
+      if(!val) return false;
+      if(val===ec.id) return false;
+      if(ids[val]) return true;
+      if(ecole(val)) return false;                      /* fiche d'une autre école */
+      var v=nk(val);
+      if(nk(ec.code)&&v===nk(ec.code)) return true;
+      return v===nk(ec.nom)&&compat(nIepp(fiche&&fiche.iepp),nIepp(ec.iepp));
+    };
+  }
+
+  function rattacher(ec){
+    var estMienne=reference(ec), envois=[], trace=[];
+    (DB.users||[]).forEach(function(u){
+      if(['instituteur','benevole'].indexOf(u.role)<0) return;
+      if(!estMienne(u.ecole_val,u)) return;
+      trace.push({col:'users',id:u.login,ancien:u.ecole_val}); u.ecole_val=ec.id; envois.push(['users',u.login,u]);
+    });
+    (DB.eleves||[]).forEach(function(e){
+      var oui=estMienne(e.ecole_id,e) ||
+        (!ecole(e.ecole_id)&&e.ecole_id!==ec.id&&nk(e.nom_ecole)===nk(ec.nom)&&!!nIepp(e.iepp)&&nIepp(e.iepp)===nIepp(ec.iepp));
+      if(!oui) return;
+      trace.push({col:'eleves',id:e.id,ancien:e.ecole_id}); e.ecole_id=ec.id; e.nom_ecole=ec.nom; envois.push(['eleves',e.id,e]);
+    });
+    if(!envois.length) return 0;
+    try{ var k='pgnep_effectif_backup', a=JSON.parse(localStorage.getItem(k)||'[]'); a.push({le:new Date().toISOString(),vers:ec.id,valeurs:trace}); localStorage.setItem(k,JSON.stringify(a.slice(-10))); }catch(e){}
+    try{ save('users'); save('eleves'); }catch(e){ console.warn(e); }
+    if(window._firebaseReady&&window._fb) envois.reduce(function(p,x){ return p.then(function(){ return window._fb.set(x[0],x[1],x[2]); }).catch(function(e){ console.warn('[PGEFF]',e); }); },Promise.resolve());
+    return trace.filter(function(t){ return t.col==='eleves'; }).length;
+  }
+
+  /* Récapitulatif : total de l'école, classe par classe, avec le ou les comptes qui la tiennent */
+  function tableau(ec){
+    var el=(DB.eleves||[]).filter(function(e){ return e.ecole_id===ec.id; });
+    var ens=(DB.users||[]).filter(function(u){ return ['instituteur','benevole'].indexOf(u.role)>-1&&u.ecole_val===ec.id; });
+    var classes=['CP1','CP2','CE1','CE2','CM1','CM2'];
+    el.forEach(function(e){ var c=e.classe||'Sans classe'; if(classes.indexOf(c)<0) classes.push(c); });
+    var g=0,f=0;
+    var lignes=classes.map(function(c){
+      var l=el.filter(function(e){ return (e.classe||'Sans classe')===c; });
+      var m=l.filter(function(e){ return e.sexe==='M'; }).length, fi=l.filter(function(e){ return e.sexe==='F'; }).length; g+=m; f+=fi;
+      var noms=ens.filter(function(u){ return u.structure_val===c; }).map(function(u){ return u.nom||u.login; });
+      return [c,noms.join(', ')||'—',m,fi,l.length];
+    }).filter(function(r){ return r[4]||r[1]!=='—'; });
+    lignes.push(['TOTAL',ens.length+' compte(s)',g,f,el.length]);
+    return lignes;
+  }
+  function carte(page,ec){
+    var p=document.getElementById(page); if(!p) return;
+    var id='pgeff-'+page, c=document.getElementById(id), l=tableau(ec), sig=ec.id+JSON.stringify(l);
+    if(c&&c.getAttribute('data-sig')===sig) return;
+    if(!c){ c=document.createElement('div'); c.id=id; c.className='card'; c.style.cssText='padding:14px;margin-bottom:16px;overflow-x:auto'; p.insertBefore(c,p.firstChild); }
+    c.setAttribute('data-sig',sig); c.innerHTML='';
+    var t=document.createElement('div'); t.style.cssText='font-weight:800;margin-bottom:8px;color:var(--ci-vert)';
+    t.textContent='🏫 Effectif de mon école : '+l[l.length-1][4]+' élève(s) — '+ec.nom;
+    var tb=document.createElement('table'); tb.style.cssText='width:100%;border-collapse:collapse;font-size:12px';
+    [['Classe','Compte(s) enseignant','G','F','Total']].concat(l).forEach(function(r,i){
+      var tr=document.createElement('tr'); if(i===0||r[0]==='TOTAL') tr.style.fontWeight='800';
+      r.forEach(function(v){ var td=document.createElement(i?'td':'th'); td.textContent=v; td.style.cssText='padding:4px 6px;border-bottom:1px solid var(--border);text-align:left'; tr.appendChild(td); });
+      tb.appendChild(tr);
+    });
+    c.appendChild(t); c.appendChild(tb);
+  }
+
+  function passe(){
+    if(typeof DB==='undefined') return;
+    var u=me();
+    if(!u||u.role!=='directeur'){ ['pgeff-page-dashboard','pgeff-page-eleves'].forEach(function(i){ var c=document.getElementById(i); if(c) c.remove(); }); return; }
+    var ec=monEcole(u); if(!ec) return;
+    var n=rattacher(ec);
+    if(n){ ['updateStats','renderDashboard','renderEleves','renderEcoles','populateSaisieEleves'].forEach(function(f){ try{ if(typeof window[f]==='function') window[f](); }catch(e){} });
+      try{ showNotif('👥 '+n+' élève(s) de votre école ajouté(s) à votre effectif','success'); }catch(e){} }
+    carte('page-dashboard',ec); carte('page-eleves',ec);
+  }
+  window.addEventListener('load',function(){ setTimeout(function(){ setInterval(function(){ try{ passe(); }catch(e){ console.warn('[PGEFF]',e); } },4000); },2500); });
+  window.PGEFF={passe:passe,rattacher:rattacher,tableau:tableau};
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : RETROUVER MES ÉLÈVES PERDUS (Super administrateur → instituteur) — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-eleves-perdus">
+/* Chaque compte ne voit que les élèves « perdus » de SON périmètre, les coche et les rattache.
+   Rien n'est coché d'avance, rien n'est supprimé, et le dernier rattachement peut être annulé. */
+(function(){
+  'use strict';
+  var ROLES=['admin','coordinateur','correspondant','directeur','instituteur','benevole'], K='pgnep_perdus_annulation';
+  function me(){ try{ return getCurrentUserData(); }catch(e){ return null; } }
+  function role(u){ return !u?'':(u.login==='diomande'?'admin':u.role); }
+  function nk(s){ return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[’`]/g,"'").replace(/\s+/g,' ').trim(); }
+  function nIepp(s){ return nk(s).replace(/^IEPP?\s+/,''); }
+  function nDrena(s){ return nk(s).replace(/^(DRENAET|DRENA|DREN)\s+/,''); }
+  function base(s){ return nk(s).replace(/[\s\-]*\d+$/,''); }                 /* « … RESIDENTIEL 2 » ≈ « … RESIDENTIEL » */
+  function compat(a,b){ return !a||!b||a===b; }
+  function ecole(id){ return (DB.ecoles||[]).find(function(e){ return e.id===id; }); }
+  function proche(f,t){
+    if(!compat(nk(f.code),nk(t.code))) return false;
+    if(!compat(nIepp(f.iepp),nIepp(t.iepp))||!compat(nDrena(f.drena),nDrena(t.drena))) return false;
+    return (!!nk(f.code)&&nk(f.code)===nk(t.code)) || (!!base(f.nom)&&base(f.nom)===base(t.nom));
+  }
+  function aUnAutreDirecteur(f,u){ return (DB.users||[]).some(function(x){ return x.role==='directeur'&&x.login!==u.login&&x.actif!==false&&(x.structure_val===f.id||(nk(f.code)&&nk(x.structure_val)===nk(f.code))); }); }
+  function monEcole(u){ var v=role(u)==='directeur'?u.structure_val:u.ecole_val; return v?ecole(resolveEcoleId(v)):null; }
+
+  /* Écoles dans lesquelles ce compte a le droit de rattacher */
+  function cibles(u){
+    var r=role(u);
+    if(r==='admin') return (DB.ecoles||[]).slice();
+    if(r==='correspondant'||r==='coordinateur') return getScopeEcoles().slice();
+    var t=monEcole(u); return t?[t]:[];
+  }
+
+  /* Élèves perdus proposés à ce compte ; « q » (3 lettres ou plus) élargit la recherche par nom ou matricule */
+  function candidats(u,q){
+    var r=role(u), t=monEcole(u), chercher=nk(q).length>=3;
+    var vus={}; getScopeEleves().forEach(function(e){ vus[e.id]=1; });
+    var ids={}; if(r==='correspondant'||r==='coordinateur') getScopeEcoles().forEach(function(e){ ids[e.id]=1; });
+    return (DB.eleves||[]).filter(function(e){
+      if(r!=='admin'&&vus[e.id]) return false;
+      var f=ecole(e.ecole_id), ok=false;
+      if(chercher && nk([e.nom,e.prenoms,e.matricule].join(' ')).indexOf(nk(q))<0) return false;
+      if(r==='admin') ok=!f||chercher;
+      else if(r==='correspondant'||r==='coordinateur'){
+        var champ=r==='correspondant'?'iepp':'drena', n=r==='correspondant'?nIepp:nDrena, v=n(u.structure_val);
+        if(ids[e.ecole_id]) ok=false;
+        else if(!f) ok=n(e[champ])===v;
+        else ok=!n(f[champ])&&n(e[champ])===v;
+      } else if(t){
+        var instit=(r!=='directeur'), maClasse=u.structure_val;
+        if(e.ecole_id===t.id){ ok=instit&&e.classe!==maClasse&&(!e.classe||chercher); }
+        else {
+          if(f) ok=proche(f,t)&&!aUnAutreDirecteur(f,u);
+          else {
+            var memeIepp=!!nIepp(e.iepp)&&nIepp(e.iepp)===nIepp(t.iepp), memeNom=!!base(e.nom_ecole)&&base(e.nom_ecole)===base(t.nom);
+            ok=compat(nIepp(e.iepp),nIepp(t.iepp))&&(memeNom||(!nk(e.nom_ecole)&&memeIepp));
+          }
+          if(instit&&e.classe&&e.classe!==maClasse&&!chercher) ok=false;
+        }
+      }
+      return ok;
+    });
+  }
+
+  function envoyer(l){ if(window._firebaseReady&&window._fb) l.reduce(function(p,e){ return p.then(function(){ return window._fb.set('eleves',e.id,e); }).catch(function(x){ console.warn('[PGPERDUS]',x); }); },Promise.resolve()); }
+  function rafraichir(){ ['updateStats','renderEleves','renderDashboard','renderEcoles','populateSaisieEleves'].forEach(function(f){ try{ if(typeof window[f]==='function') window[f](); }catch(e){} }); }
+
+  function rattacher(u,liste,cible){
+    if(ROLES.indexOf(role(u))<0 || !cibles(u).some(function(c){ return c.id===cible.id; })) return 0;
+    var avant=liste.map(function(e){ return {id:e.id,ecole_id:e.ecole_id,nom_ecole:e.nom_ecole,classe:e.classe,iepp:e.iepp,drena:e.drena}; });
+    var instit=role(u)==='instituteur'||role(u)==='benevole';
+    liste.forEach(function(e){
+      e.ecole_id=cible.id; e.nom_ecole=cible.nom; if(cible.iepp) e.iepp=cible.iepp; if(cible.drena) e.drena=cible.drena;
+      if(instit) e.classe=u.structure_val;
+      e.rattache_par=u.login; e.rattache_le=new Date().toISOString();
+    });
+    try{ localStorage.setItem(K,JSON.stringify({par:u.login,avant:avant})); }catch(e){}
+    save('eleves'); envoyer(liste); rafraichir();
+    return liste.length;
+  }
+  function dernier(u){ try{ var a=JSON.parse(localStorage.getItem(K)||'null'); return a&&a.par===u.login?a:null; }catch(e){ return null; } }
+  function annuler(u){
+    var a=dernier(u); if(!a) return 0;
+    var l=[];
+    a.avant.forEach(function(v){ var e=(DB.eleves||[]).find(function(x){ return x.id===v.id; }); if(e){ ['ecole_id','nom_ecole','classe','iepp','drena'].forEach(function(k){ e[k]=v[k]===undefined?'':v[k]; }); l.push(e); } });
+    try{ localStorage.removeItem(K); }catch(e){}
+    save('eleves'); envoyer(l); rafraichir();
+    return l.length;
+  }
+
+  function ouvrir(){
+    var u=me(); if(!u) return;
+    var dest=cibles(u).sort(function(a,b){ return String(a.nom).localeCompare(String(b.nom),'fr'); });
+    if(!dest.length){ showNotif('Votre compte n’est rattaché à aucune école : contactez le Directeur ou le Super administrateur.','error'); return; }
+    var coches={}, instit=role(u)==='instituteur'||role(u)==='benevole';
+    var m=document.createElement('div'); m.id='pgperdus';
+    m.style.cssText='position:fixed;inset:0;z-index:100003;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:8px';
+    m.innerHTML='<div style="background:#fff;color:#111827;border-radius:14px;padding:14px;width:min(700px,100%);max-height:94vh;display:flex;flex-direction:column;gap:9px;box-sizing:border-box">'+
+      '<b style="font-size:16px">🔎 Retrouver mes élèves perdus</b>'+
+      '<div style="font-size:12px;color:#6b7280">Cochez uniquement VOS élèves. Un élève n’apparaît pas ? Tapez au moins 3 lettres de son nom ou son matricule.</div>'+
+      '<input id="pgp-q" class="filter-select" placeholder="Nom ou matricule…" style="width:100%;padding:10px;font-size:16px;box-sizing:border-box">'+
+      '<label style="font-size:12px;font-weight:700">Rattacher à l’école<select id="pgp-dest" class="filter-select" style="width:100%;padding:9px;margin-top:3px"></select></label>'+
+      '<label style="font-size:12px;font-weight:700"><input type="checkbox" id="pgp-tout"> Tout cocher <span id="pgp-n"></span></label>'+
+      '<div id="pgp-l" style="overflow:auto;border:1px solid #e5e7eb;border-radius:8px;min-height:120px;flex:1"></div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end"><button type="button" class="btn btn-secondary" id="pgp-an">↩ Annuler le dernier rattachement</button><button type="button" class="btn btn-secondary" id="pgp-x">Fermer</button><button type="button" class="btn btn-primary" id="pgp-ok">🔗 Rattacher</button></div></div>';
+    document.body.appendChild(m);
+    var $=function(i){ return m.querySelector('#'+i); }, sel=$('pgp-dest'), liste=[];
+    if(dest.length>1) sel.add(new Option('-- Choisir l’école --',''));
+    dest.forEach(function(d){ sel.add(new Option(d.nom+(d.code?' ['+d.code+']':''),d.id)); });
+    function compter(){ var n=Object.keys(coches).length; $('pgp-n').textContent='— '+n+' coché(s) sur '+liste.length+' trouvé(s)'; $('pgp-ok').textContent='🔗 Rattacher ('+n+')'; $('pgp-ok').disabled=!n; }
+    function dessiner(){
+      liste=candidats(me(),$('pgp-q').value);
+      var z=$('pgp-l'); z.innerHTML='';
+      liste.slice(0,500).forEach(function(e){
+        var f=ecole(e.ecole_id), l=document.createElement('label'); l.style.cssText='display:flex;gap:8px;align-items:center;padding:8px;border-bottom:1px solid #f3f4f6;font-size:12.5px;cursor:pointer';
+        var c=document.createElement('input'); c.type='checkbox'; c.className='pgp-c'; c.checked=!!coches[e.id];
+        c.onchange=function(){ if(c.checked) coches[e.id]=e; else delete coches[e.id]; compter(); };
+        var s=document.createElement('span'); s.textContent=(e.nom||'')+' '+(e.prenoms||'')+' · '+(e.matricule||'sans matricule')+' · '+(e.classe||'sans classe')+' · actuellement : '+(f?f.nom:(e.nom_ecole?e.nom_ecole+' (fiche disparue)':'aucune école'));
+        l.appendChild(c); l.appendChild(s); z.appendChild(l);
+      });
+      if(!liste.length){ z.textContent='Aucun élève perdu trouvé dans votre périmètre.'; }
+      if(liste.length>500){ var p=document.createElement('div'); p.style.padding='8px'; p.textContent='500 premiers affichés ; « Tout cocher » les prend tous.'; z.appendChild(p); }
+      $('pgp-an').style.display=dernier(me())?'':'none';
+      compter();
+    }
+    $('pgp-q').oninput=dessiner;
+    $('pgp-tout').onchange=function(){ var o=this.checked; liste.forEach(function(e){ if(o) coches[e.id]=e; else delete coches[e.id]; }); dessiner(); };
+    $('pgp-x').onclick=function(){ m.remove(); };
+    $('pgp-an').onclick=function(){ if(!confirm('Annuler votre dernier rattachement ?')) return; var n=annuler(me()); coches={}; dessiner(); showNotif('↩ '+n+' élève(s) remis à leur état précédent','success'); };
+    $('pgp-ok').onclick=function(){
+      var c=ecole(sel.value), l=Object.keys(coches).map(function(i){ return coches[i]; });
+      if(!c){ showNotif('Choisissez l’école de destination','error'); return; }
+      if(!confirm('Rattacher '+l.length+' élève(s) à « '+c.nom+' »'+(instit?' en classe '+u.structure_val:'')+' ?')) return;
+      var n=rattacher(me(),l,c); coches={}; dessiner(); showNotif('✅ '+n+' élève(s) rattaché(s)','success');
+    };
+    dessiner();
+  }
+
+  function bouton(){
+    var p=document.getElementById('page-eleves'), b=document.getElementById('pgperdus-btn'), u=me();
+    if(!u||ROLES.indexOf(role(u))<0){ if(b) b.remove(); return; }
+    if(!p) return;
+    if(!b){ b=document.createElement('button'); b.id='pgperdus-btn'; b.type='button'; b.className='btn btn-orange'; b.textContent='🔎 Retrouver mes élèves perdus'; b.style.cssText='margin:0 0 12px;min-height:44px'; b.onclick=ouvrir; p.insertBefore(b,p.firstChild); }
+  }
+  window.addEventListener('load',function(){ setTimeout(function(){ setInterval(function(){ try{ bouton(); }catch(e){} },2000); },2500); });
+  window.PGPERDUS={candidats:candidats,rattacher:rattacher,annuler:annuler,cibles:cibles,ouvrir:ouvrir};
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : CORRIGER / AJOUTER / SUPPRIMER UNE ÉCOLE SELON SON PÉRIMÈTRE — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-ecoles-gestion">
+/* La fiche garde toujours le même identifiant interne : élèves, notes et comptes restent attachés
+   quelle que soit la correction. Copie de l'état précédent : localStorage « pgnep_ecoles_corrections ». */
+(function(){
+  'use strict';
+  var ROLES=['admin','coordinateur','correspondant','cppp','directeur'];
+  function me(){ try{ return getCurrentUserData(); }catch(e){ return null; } }
+  function role(u){ return !u?'':(u.login==='diomande'?'admin':u.role); }
+  function nk(s){ return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[’`]/g,"'").replace(/\s+/g,' ').trim(); }
+  function nIepp(s){ return nk(s).replace(/^IEPP?\s+/,''); }
+  function nDrena(s){ return nk(s).replace(/^(DRENAET|DRENA|DREN)\s+/,''); }
+  function ecole(id){ return (DB.ecoles||[]).find(function(e){ return e.id===id; }); }
+  function perimetre(u){
+    var r=role(u);
+    if(ROLES.indexOf(r)<0) return [];
+    if(r==='admin') return (DB.ecoles||[]).slice();
+    if(r==='directeur'){ var t=u.structure_val?ecole(resolveEcoleId(u.structure_val)):null; return t?[t]:[]; }
+    return getScopeEcoles().slice();
+  }
+  function permis(u,ec){ return !!ec&&perimetre(u).some(function(e){ return e.id===ec.id; }); }
+  function nbEleves(id){ return (DB.eleves||[]).filter(function(e){ return e.ecole_id===id; }).length; }
+  function nbNotes(id){ var m={}; (DB.eleves||[]).forEach(function(e){ if(e.ecole_id===id) m[e.id]=1; }); return (DB.notes||[]).filter(function(n){ return m[n.eleve_id]; }).length; }
+  function comptes(id){ return (DB.users||[]).filter(function(x){ return x.ecole_val===id||x.structure_val===id; }); }
+  function envoyer(l){ if(window._firebaseReady&&window._fb) l.reduce(function(p,x){ return p.then(function(){ return window._fb.set(x[0],x[1],x[2]); }).catch(function(e){ console.warn('[PGECOLE]',e); }); },Promise.resolve()); }
+  function rafraichir(){ ['updateStats','renderEcoles','renderEcolesStatsEnrichi','renderDashboard','renderEleves','populateSaisieEleves'].forEach(function(f){ try{ if(typeof window[f]==='function') window[f](); }catch(e){} }); }
+  function garder(action,ec){ try{ var k='pgnep_ecoles_corrections', a=JSON.parse(localStorage.getItem(k)||'[]'); a.push({le:new Date().toISOString(),par:(me()||{}).login,action:action,avant:JSON.parse(JSON.stringify(ec))}); localStorage.setItem(k,JSON.stringify(a.slice(-40))); }catch(e){} }
+  function erreur(m){ showNotif(m,'error'); return false; }
+
+  function doublonCode(code,saufId){ var c=nk(code); return c?(DB.ecoles||[]).find(function(e){ return e.id!==saufId&&(nk(e.code)===c||nk(e.id)===c); }):null; }
+
+  function corriger(u,id,v){
+    var ec=ecole(id); if(!permis(u,ec)) return erreur('🔒 Cette école est hors de votre périmètre.');
+    if(!v.nom) return erreur('Nom de l’école obligatoire.');
+    if(role(u)!=='admin'){
+      if(ec.iepp&&nIepp(v.iepp)!==nIepp(ec.iepp)) return erreur('Changer d’IEPP est réservé au Super administrateur (vous pouvez corriger l’écriture, ex. « IEPP NIAKARA »).');
+      if(ec.drena&&nDrena(v.drena)!==nDrena(ec.drena)) return erreur('Changer de DRENAET est réservé au Super administrateur.');
+    }
+    var autre=doublonCode(v.code,id);
+    if(autre){
+      var memeNom=nk(autre.nom)===nk(v.nom)||nk(autre.nom)===nk(ec.nom);
+      if(!memeNom||nbEleves(autre.id)||!window.PGRATT) return erreur('Le code '+v.code+' est déjà utilisé par « '+autre.nom+' » ('+nbEleves(autre.id)+' élève(s)).');
+      if(!confirm('Une fiche vide porte déjà le code '+v.code+' : « '+autre.nom+' ».\nLa réunir avec « '+ec.nom+' » (élèves et notes conservés) ?')) return false;
+      window.PGRATT.fusionner(autre.id,id); ec=ecole(id);
+    }
+    var av=Object.assign({},ec), anciens=[nk(av.nom),nk(av.code)].filter(Boolean), envois=[];
+    garder('correction',av);
+    ec.nom=v.nom; ec.code=v.code; ec.iepp=v.iepp; ec.drena=v.drena; ec.maj=new Date().toISOString();
+    (DB.eleves||[]).forEach(function(e){
+      if(e.ecole_id!==id&&anciens.indexOf(nk(e.ecole_id))<0) return;
+      e.ecole_id=id; e.nom_ecole=ec.nom; if(ec.iepp) e.iepp=ec.iepp; if(ec.drena) e.drena=ec.drena; envois.push(['eleves',e.id,e]);
+    });
+    (DB.users||[]).forEach(function(x){
+      var lie=false;
+      ['ecole_val','structure_val'].forEach(function(k){ if(x[k]&&x[k]!==id&&anciens.indexOf(nk(x[k]))>-1&&['directeur','instituteur','benevole'].indexOf(x.role)>-1) x[k]=id; if(x[k]===id) lie=true; });
+      if(!lie) return;
+      x.ecole_nom=ec.nom; x.iepp=ec.iepp; x.drena=ec.drena; envois.push(['users',x.login,x]);
+    });
+    save('ecoles'); save('eleves'); save('users');
+    envoyer([['ecoles',id,ec]].concat(envois)); rafraichir();
+    showNotif('✅ École corrigée — '+nbEleves(id)+' élève(s) et '+nbNotes(id)+' note(s) conservés','success');
+    return true;
+  }
+
+  function ajouter(u,v){
+    var r=role(u); if(ROLES.indexOf(r)<0) return erreur('🔒 Accès refusé');
+    if(r==='directeur'&&perimetre(u).length) return erreur('Vous avez déjà une école : corrigez-la au lieu d’en créer une autre (sinon vos effectifs ne suivent pas).');
+    if(!v.nom) return erreur('Nom de l’école obligatoire.');
+    if(r==='correspondant'||r==='cppp'){ if(!u.structure_val) return erreur('Votre IEPP n’est pas renseignée.'); if(nIepp(v.iepp)!==nIepp(u.structure_val)) return erreur('Vous ne pouvez ajouter que dans votre IEPP.'); }
+    if(r==='coordinateur'&&nDrena(v.drena)!==nDrena(u.structure_val)) return erreur('Vous ne pouvez ajouter que dans votre DRENAET.');
+    var d=doublonCode(v.code,null)||(DB.ecoles||[]).find(function(e){ return nk(e.nom)===nk(v.nom)&&nIepp(e.iepp)===nIepp(v.iepp); });
+    if(d) return erreur('Cette école existe déjà : « '+d.nom+' ».');
+    var ec={id:genId('ec'),nom:v.nom,code:v.code,iepp:v.iepp,drena:v.drena};
+    if(r==='cppp'&&u.sp_secteur) ec.secteur=u.sp_secteur;
+    DB.ecoles.push(ec); save('ecoles');
+    var envois=[['ecoles',ec.id,ec]];
+    if(r==='directeur'){ u.structure_type='ecole'; u.structure_val=ec.id; save('users'); envois.push(['users',u.login,u]); }
+    envoyer(envois); rafraichir(); showNotif('✅ École ajoutée','success'); return true;
+  }
+
+  function retirer(u,id){
+    var ec=ecole(id); if(!permis(u,ec)) return erreur('🔒 Cette école est hors de votre périmètre.');
+    if(nbEleves(id)||comptes(id).length) return erreur('Cette école contient des élèves ou des comptes : transférez-les d’abord.');
+    garder('suppression',ec);
+    DB.ecoles=DB.ecoles.filter(function(e){ return e.id!==id; }); save('ecoles');
+    if(window._firebaseReady&&window._fb&&window._fb.del) Promise.resolve(window._fb.del('ecoles',id)).catch(function(){});
+    rafraichir(); showNotif('🗑 École vide supprimée','info'); return true;
+  }
+
+  /* ── Fenêtres ── */
+  function fenetre(titre){
+    var m=document.createElement('div'); m.className='pgecole';
+    m.style.cssText='position:fixed;inset:0;z-index:100003;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:10px';
+    var c=document.createElement('div'); c.style.cssText='background:#fff;color:#111827;border-radius:14px;padding:16px;width:min(480px,100%);max-height:92vh;overflow:auto;box-sizing:border-box';
+    var h=document.createElement('h3'); h.style.margin='0 0 10px'; h.textContent=titre; c.appendChild(h); m.appendChild(c); document.body.appendChild(m);
+    return {m:m,c:c};
+  }
+  function boutons(f,texte,action){
+    var d=document.createElement('div'); d.style.cssText='display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap';
+    var x=document.createElement('button'); x.type='button'; x.className='btn btn-secondary'; x.textContent='Annuler'; x.onclick=function(){ f.m.remove(); };
+    var o=document.createElement('button'); o.type='button'; o.className='btn btn-primary pgecole-ok'; o.textContent=texte; o.onclick=function(){ if(action()) f.m.remove(); };
+    d.appendChild(x); d.appendChild(o); f.c.appendChild(d);
+  }
+  function formulaire(id){
+    var u=me(), r=role(u), ec=id?ecole(id):null;
+    if(id&&!permis(u,ec)) return erreur('🔒 Cette école est hors de votre périmètre.');
+    var def=ec||{nom:'',code:'',iepp:'',drena:''};
+    if(!ec){
+      var p=perimetre(u)[0]||{};
+      if(r==='correspondant'||r==='cppp') def={nom:'',code:'',iepp:u.structure_val||'',drena:p.drena||''};
+      if(r==='coordinateur') def={nom:'',code:'',iepp:'',drena:u.structure_val||''};
+    }
+    var f=fenetre(ec?'✏️ Corriger les références de l’école':'➕ Ajouter une école'), champs={};
+    [['nom','Nom de l’école'],['code','Code école (E…)'],['iepp','IEPP'],['drena','DRENAET']].forEach(function(x){
+      var l=document.createElement('label'); l.style.cssText='display:block;font-size:12px;font-weight:700;margin-top:8px'; l.textContent=x[1];
+      var i=document.createElement('input'); i.className='filter-select'; i.id='pgecole-'+x[0]; i.value=def[x[0]]||''; i.style.cssText='width:100%;padding:10px;font-size:16px;box-sizing:border-box;margin-top:3px';
+      l.appendChild(i); f.c.appendChild(l); champs[x[0]]=i;
+    });
+    if(ec){ var n=document.createElement('div'); n.style.cssText='font-size:12px;color:#006B3F;margin-top:10px;font-weight:700'; n.textContent='✔ '+nbEleves(id)+' élève(s) et '+nbNotes(id)+' note(s) restent attachés à cette école.'; f.c.appendChild(n); }
+    boutons(f,'Enregistrer',function(){
+      var v={nom:champs.nom.value.trim(),code:champs.code.value.trim().toUpperCase(),iepp:champs.iepp.value.trim(),drena:champs.drena.value.trim()};
+      if(ec&&champs.code.value.trim()===(ec.code||'')) v.code=ec.code||'';      /* code inchangé : conservé tel quel */
+      return ec?corriger(me(),id,v):ajouter(me(),v);
+    });
+  }
+  function supprimer(id){
+    var u=me(), ec=ecole(id);
+    if(!permis(u,ec)) return erreur('🔒 Suppression non autorisée pour cette école.');
+    if(!nbEleves(id)&&!comptes(id).length){ if(confirm('Supprimer l’école vide « '+ec.nom+' » ?')) retirer(u,id); return; }
+    var cibles=perimetre(u).filter(function(e){ return e.id!==id; });
+    if(!cibles.length||!window.PGRATT) return erreur('« '+ec.nom+' » contient '+nbEleves(id)+' élève(s) : elle ne peut pas être supprimée. Vous pouvez la corriger.');
+    var f=fenetre('🗑 Supprimer « '+ec.nom+' »'), p=document.createElement('p'); p.style.fontSize='13px';
+    p.textContent=nbEleves(id)+' élève(s), '+nbNotes(id)+' note(s) et '+comptes(id).length+' compte(s) doivent d’abord être transférés vers une autre école. Rien ne sera perdu.'; f.c.appendChild(p);
+    var s=document.createElement('select'); s.className='filter-select'; s.id='pgecole-cible'; s.style.cssText='width:100%;padding:10px';
+    s.add(new Option('-- Choisir l’école qui reçoit --','')); cibles.forEach(function(e){ s.add(new Option(e.nom+(e.code?' ['+e.code+']':''),e.id)); }); f.c.appendChild(s);
+    boutons(f,'Transférer puis supprimer',function(){
+      var c=ecole(s.value); if(!c) return erreur('Choisissez l’école qui reçoit.');
+      if(!confirm('Transférer tout le contenu vers « '+c.nom+' » puis supprimer « '+ec.nom+' » ?')) return false;
+      garder('transfert',ec); window.PGRATT.fusionner(id,c.id); rafraichir(); showNotif('✅ Données transférées vers '+c.nom,'success'); return true;
+    });
+  }
+
+  /* ── Boutons dans le tableau « Écoles & Circonscriptions » ── */
+  function decorer(){
+    var u=me(), tb=document.getElementById('table-ecoles'); if(!u||!tb||ROLES.indexOf(role(u))<0) return;
+    var liste=getScopeEcoles();
+    Array.prototype.forEach.call(tb.rows,function(tr,i){
+      var ec=liste[i], z=tr.querySelector('.actions-cell'); if(!ec||!z||z.getAttribute('data-pgecole')===ec.id||!permis(u,ec)) return;
+      z.setAttribute('data-pgecole',ec.id); z.innerHTML='';
+      [['✏️','Corriger les références',function(){ formulaire(ec.id); }],['🗑','Supprimer',function(){ supprimer(ec.id); }]].forEach(function(a){
+        var b=document.createElement('button'); b.type='button'; b.className='icon-btn'; b.textContent=a[0]; b.title=a[1]; b.onclick=a[2]; z.appendChild(b);
+      });
+    });
+  }
+
+  function installer(){
+    var rendu=window.renderEcoles;
+    if(typeof rendu==='function'){ window.renderEcoles=function(){ var r=rendu.apply(this,arguments); try{ decorer(); }catch(e){} return r; }; }
+    /* L'ancienne suppression visait la ligne par son rang dans toute la base : elle pouvait effacer une autre école */
+    window.deleteEcole=function(i){ var ec=getScopeEcoles()[i]; if(ec) supprimer(ec.id); };
+    var add=window.openAddEcole;
+    if(typeof add==='function'){
+      window.openAddEcole=function(){
+        var u=me(), r=role(u);
+        if(r==='directeur'&&perimetre(u).length){ showNotif('Corrigez votre école ci-dessous : en créer une autre détacherait vos effectifs.','info'); return formulaire(perimetre(u)[0].id); }
+        if(r==='directeur'||r==='correspondant'||r==='coordinateur'||r==='cppp') return formulaire(null);
+        return add.apply(this,arguments);
+      };
+    }
+    /* La suppression des doublons agit sur toutes les écoles de la base : Super administrateur seulement */
+    ['dedupEcoles','pgSupprimerDoublons'].forEach(function(n){
+      var o=window[n]; if(typeof o!=='function') return;
+      window[n]=function(){ if(role(me())!=='admin') return erreur('🔒 Réservé au Super administrateur.'); return o.apply(this,arguments); };
+    });
+    /* CPPP / CPS / CPI : « Niakara » et « IEPP NIAKARA » désignent la même circonscription */
+    var portee=window.getScopeEcoles;
+    window.getScopeEcoles=function(){
+      var r=portee.apply(this,arguments)||[], u=me();
+      if(!u||u.role!=='cppp'||!u.structure_val) return r;
+      var plus=(DB.ecoles||[]).filter(function(e){ return r.indexOf(e)<0&&nIepp(e.iepp)===nIepp(u.structure_val)&&(!u.sp_secteur||nk(e.secteur)===nk(u.sp_secteur)); });
+      return plus.length?r.concat(plus):r;
+    };
+    try{ (0,eval)('deleteEcole=window.deleteEcole;openAddEcole=window.openAddEcole;renderEcoles=window.renderEcoles'); }catch(e){}
+    setInterval(function(){ try{ decorer(); }catch(e){} },2000);
+  }
+  window.addEventListener('load',function(){ setTimeout(installer,2600); });
+  window.PGECOLE={corriger:corriger,ajouter:ajouter,retirer:retirer,perimetre:perimetre,formulaire:formulaire,supprimer:supprimer};
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : « CORRIGER UN COMPTE » MET À JOUR L'ÉCOLE POUR LE DIRECTEUR ET LES ADJOINTS — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-correction-ecole-compte">
+/* Le formulaire enregistrait le compte mais gardait les anciens nom / IEPP / DRENAET de l'école.
+   Ici la fiche école est corrigée AVANT (même identifiant : élèves et notes restent attachés). */
+(function(){
+  'use strict';
+  function me(){ try{ return getCurrentUserData(); }catch(e){ return null; } }
+  function nk(s){ return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[’`]/g,"'").replace(/\s+/g,' ').trim(); }
+  function base(s){ return nk(s).replace(/[\s\-]*\d+$/,''); }
+  function val(i){ var e=document.getElementById(i); return e?String(e.value||'').trim():''; }
+  function ecole(id){ return (DB.ecoles||[]).find(function(e){ return e.id===id; }); }
+  function nbEleves(id){ return (DB.eleves||[]).filter(function(e){ return e.ecole_id===id; }).length; }
+  function erreur(m){ var z=document.getElementById('sa-error'); if(z){ z.textContent=m; z.style.display='block'; } showNotif(m,'error'); }
+
+  /* Retourne false s'il ne faut rien enregistrer */
+  function corrigerEcole(){
+    var login=window.__saEditLogin, moi=me();
+    if(!login||!moi||!window.PGECOLE) return true;
+    var u=(DB.users||[]).find(function(x){ return x.login===login; });
+    var role=val('sa-type');
+    if(!u||['directeur','instituteur','benevole'].indexOf(role)<0) return true;
+    var ancien=u.role==='directeur'?u.structure_val:u.ecole_val, ec=ancien?ecole(resolveEcoleId(ancien)):null;
+    if(!ec) return true;
+    /* La même école existe aussi sur une autre fiche qui porte des élèves (ancien enregistrement) : on les réunit */
+    var jumelles=window.PGRATT?(DB.ecoles||[]).filter(function(e){ return e.id!==ec.id&&nbEleves(e.id)&&window.PGRATT.memeEcole(ec,e); }):[];
+    var total=jumelles.reduce(function(n,e){ return n+nbEleves(e.id); },0);
+    if(total&&confirm('« '+ec.nom+' » existe aussi sur une ancienne fiche avec '+total+' élève(s).\nLes réunir pour le Directeur et les adjoints ? (élèves et notes conservés)'))
+      jumelles.forEach(function(e){ window.PGRATT.fusionner(e.id,ec.id); });
+    var nom=val('sa-ecole'), code=val('sa-ecole-code').toUpperCase(), iepp=val('sa-iepp'), drena=val('sa-drena');
+    var choisie=ecole(nom); if(choisie) nom=choisie.nom;                         /* liste déroulante : valeur = identifiant */
+    if(!nk(code)||nk(code)===nk(ec.id)) code=ec.code||'';
+    var v={nom:nom||ec.nom,code:code,iepp:iepp||ec.iepp||'',drena:drena||ec.drena||''};
+    if(v.nom===(ec.nom||'')&&nk(v.code)===nk(ec.code)&&v.iepp===(ec.iepp||'')&&v.drena===(ec.drena||'')) return true;
+    /* Une AUTRE école, réellement distincte et occupée, a été désignée : c'est une mutation, pas une correction */
+    var autre=(DB.ecoles||[]).find(function(e){ return e.id!==ec.id&&((nk(v.code)&&(nk(e.code)===nk(v.code)||nk(e.id)===nk(v.code)))||nk(e.nom)===nk(v.nom)); });
+    if(autre&&nbEleves(autre.id)&&base(autre.nom)!==base(ec.nom))
+      return confirm('« '+autre.nom+' » est une autre école ('+nbEleves(autre.id)+' élève(s)).\nChanger ce compte d’école ? Les élèves de « '+ec.nom+' » y restent.');
+    var equipe=(DB.users||[]).filter(function(x){ return x.login!==login&&(x.ecole_val===ec.id||x.structure_val===ec.id); }).length;
+    if(!confirm('Corriger l’école pour TOUTE l’équipe ?\n\n'+ec.nom+' → '+v.nom+'\nCode : '+(ec.code||'aucun')+' → '+(v.code||'aucun')+'\nIEPP : '+(ec.iepp||'—')+' → '+v.iepp+'\nDRENAET : '+(ec.drena||'—')+' → '+v.drena+
+        '\n\n'+nbEleves(ec.id)+' élève(s) avec leurs notes et '+equipe+' autre(s) compte(s) suivent la correction.')) return false;
+    if(autre&&nbEleves(autre.id)&&window.PGRATT) window.PGRATT.fusionner(autre.id,ec.id);   /* même école saisie deux fois */
+    if(!window.PGECOLE.corriger(moi,ec.id,v)){ erreur('Correction de l’école non enregistrée.'); return false; }
+    /* le formulaire doit désigner la fiche corrigée */
+    var sel=document.getElementById('sa-ecole');
+    if(sel){ if(sel.tagName==='SELECT'){ sel.value=ec.id; } else sel.value=v.nom; }
+    var c=document.getElementById('sa-ecole-code'); if(c) c.value=v.code||ec.id;
+    return true;
+  }
+
+  /* Après l'enregistrement : les adjoints affichent le nouveau nom du Directeur */
+  function suivreDirecteur(login){
+    var d=(DB.users||[]).find(function(x){ return x.login===login&&x.role==='directeur'; }); if(!d) return;
+    var l=(DB.users||[]).filter(function(x){ return (x.role==='instituteur'||x.role==='benevole')&&(x.ecole_val===d.structure_val||x.directeur_login===login); });
+    var ec=ecole(resolveEcoleId(d.structure_val))||{};
+    var ch=[d].concat(l).filter(function(x){
+      var c=false, maj=[['ecole_nom',ec.nom],['iepp',ec.iepp],['drena',ec.drena]];
+      if(x!==d) maj.push(['directeur_login',login],['directeur_nom',d.nom]);
+      maj.forEach(function(p){ if(p[1]&&x[p[0]]!==p[1]){ x[p[0]]=p[1]; c=true; } });
+      return c;
+    });
+    if(!ch.length) return;
+    save('users');
+    if(window._firebaseReady&&window._fb) ch.reduce(function(p,x){ return p.then(function(){ return window._fb.set('users',x.login,x); }).catch(function(){}); },Promise.resolve());
+  }
+
+  /* Sur l'appareil du Directeur et des adjoints : l'affichage suit la fiche école reçue par la synchronisation */
+  var derniere='';
+  function actualiser(){
+    var u=me(); if(!u||['directeur','instituteur','benevole'].indexOf(u.role)<0) return;
+    var v=u.role==='directeur'?u.structure_val:u.ecole_val, ec=v?ecole(resolveEcoleId(v)):null; if(!ec) return;
+    var sig=u.login+'|'+[ec.nom,ec.code,ec.iepp,ec.drena].join('|'), change=false;
+    [['ecole_nom',ec.nom],['iepp',ec.iepp],['drena',ec.drena]].forEach(function(p){ if(p[1]&&u[p[0]]!==p[1]){ u[p[0]]=p[1]; change=true; } });
+    if(change) save('users');
+    if(sig===derniere&&!change) return;
+    derniere=sig;
+    var s=document.getElementById('user-structure-label'); if(s&&typeof getStructureLabel==='function') s.textContent=getStructureLabel(u);
+    ['updateStats','renderEcoles','renderDashboard','renderEleves'].forEach(function(f){ try{ if(typeof window[f]==='function') window[f](); }catch(e){} });
+  }
+
+  function installer(){
+    /* Le clic est intercepté avant le bouton : d'autres modules réenveloppent la fonction d'enregistrement */
+    document.addEventListener('click',function(ev){
+      var b=ev.target&&ev.target.closest&&ev.target.closest('#modal-sa-compte .modal-footer .btn-primary');
+      var login=window.__saEditLogin; if(!b||!login) return;
+      var ok=false;
+      try{ ok=corrigerEcole(); }catch(e){ console.warn('[PGREF]',e); erreur('Correction de l’école impossible : rien n’a été modifié.'); }
+      if(!ok){ ev.preventDefault(); ev.stopImmediatePropagation(); return; }
+      setTimeout(function(){ try{ suivreDirecteur(login); }catch(e){ console.warn('[PGREF]',e); } },600);
+    },true);
+    setInterval(function(){ try{ actualiser(); }catch(e){ console.warn('[PGREF]',e); } },4000);
+  }
+  window.addEventListener('load',function(){ setTimeout(installer,3000); });
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : COMPTEUR « GESTION DES ÉLÈVES » TOUJOURS À JOUR — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-compteur-eleves">
+/* Le chiffre du menu n'était calculé qu'à la connexion et après une saisie : les élèves arrivés ensuite par synchronisation ou rattachement n'y figuraient pas. Lecture seule. */
+(function(){
+  'use strict';
+  setInterval(function(){
+    try{
+      var b=document.getElementById('badge-eleves'); if(!b||!getCurrentUserData()) return;
+      if(b.textContent!==String(getScopeEleves().length)) updateStats();
+    }catch(e){ console.warn('[PGCPT]',e); }
+  },3000);
+})();
+</script>
+
+<!-- ══ MODULE ADDITIF : CONNEXION RAPIDE + SYNCHRONISATION ALLÉGÉE — retirer ce bloc pour revenir à l'état précédent ══ -->
+<script id="pgnep-connexion-legere">
+/* 1) Compte déjà connu sur l'appareil : ouverture immédiate, le serveur est contacté ensuite.
+   2) La base n'est plus re-téléchargée en boucle ni avant d'afficher l'écran.
+   3) Un seul abonnement temps réel par liste ; une même fiche n'est pas envoyée plusieurs fois.
+   Aucune donnée n'est supprimée ; les contrôles de compte (actif, période, validation) restent appliqués. */
+(function(){
+  'use strict';
+  var DELAI=5*60*1000, MARQUE='pgnep_dernier_chargement';
+  function norm(v){ return String(v||'').trim().toLowerCase(); }
+  function $(i){ return document.getElementById(i); }
+  function moi(){ try{ return (typeof currentUser!=='undefined')?currentUser:null; }catch(e){ return null; } }
+  function session(){ return !!(window.PGSB&&window.PGSB.state&&window.PGSB.state.session); }
+  function dejaCharge(){ try{ return !!localStorage.getItem(MARQUE)&&(DB.eleves||[]).length>0; }catch(e){ return false; } }
+
+  /* ── Téléchargement complet : en arrière-plan, au plus une fois toutes les 5 minutes ── */
+  var dernier=0, enCours=null, silencieux=false;
+  function installerChargement(){
+    var o=window._loadFirebaseDB; if(typeof o!=='function'||o.__pgleg) return;
+    var os=window.showSplash;
+    if(typeof os==='function'){ window.showSplash=function(){ if(!silencieux) return os.apply(this,arguments); }; try{ (0,eval)('showSplash=window.showSplash'); }catch(e){} }
+    var w=function(){
+      var local=dejaCharge();
+      if(enCours) return local?Promise.resolve():enCours;
+      if(local&&Date.now()-dernier<DELAI) return Promise.resolve();
+      silencieux=local;
+      var args=arguments, self=this;
+      enCours=Promise.resolve().then(function(){ return o.apply(self,args); }).then(function(v){
+        if(session()){ dernier=Date.now(); try{ localStorage.setItem(MARQUE,String(dernier)); }catch(e){} }
+        silencieux=false; enCours=null;
+        if(session()) COLS.forEach(function(c){ try{ if((DB[c]||[]).length) save(c); }catch(e){} });
+        try{ if(moi()&&typeof updateStats==='function'){ updateStats(); if(typeof refreshUI==='function') refreshUI(); } }catch(e){}
+        return v;
+      },function(e){ silencieux=false; enCours=null; throw e; });
+      if(local){ enCours.catch(function(e){ console.warn('[PGLEG] chargement',e); }); return Promise.resolve(); }
+      return enCours;
+    };
+    w.__pgleg=1; window._loadFirebaseDB=w;
+  }
+
+  /* ── Un seul abonnement temps réel par liste et par fonction ── */
+  var abos={};
+  function installerEcoute(){
+    var fb=window._fb; if(!fb||typeof fb.listen!=='function'||fb.listen.__pgleg) return;
+    var o=fb.listen;
+    var w=function(col,cb){
+      var k=col+'|'+String(cb), a=abos[k];
+      if(a&&Date.now()-a.t<DELAI) return a.arret;
+      if(a&&typeof a.arret==='function'){ try{ a.arret(); }catch(e){} }
+      var arret=o.apply(this,arguments); abos[k]={t:Date.now(),arret:arret}; return arret;
+    };
+    w.__pgleg=1; fb.listen=w;
+  }
+
+  /* ── Une même version d'une fiche n'est envoyée qu'une fois (les relances n'empilent plus les envois) ── */
+  var envois=new Map();
+  function installerEnvoi(){
+    var s=window.PGSB; if(!s||typeof s.write!=='function'||s.write.__pgleg) return;
+    var o=s.write;
+    var w=function(rec){
+      if(!rec||rec.t===undefined) return o.apply(this,arguments);
+      var k=rec.c+'/'+rec.i+'/'+rec.t, p=envois.get(k);
+      if(p) return p;
+      p=o.apply(this,arguments); envois.set(k,p);
+      p.then(function(){ if(envois.size>20000) envois.clear(); },function(){ envois.delete(k); });
+      return p;
+    };
+    w.__pgleg=1; s.write=w;
+  }
+
+  /* ── Connexion : l'appareil d'abord ── */
+  function installerConnexion(){
+    var prev=window.doLogin; if(typeof prev!=='function'||prev.__pgleg) return;
+    var w=function(){
+      var login=norm($('login-user')&&$('login-user').value), pass=$('login-pass')?$('login-pass').value:'';
+      try{
+        var u=login&&pass&&navigator.onLine!==false&&(DB.users||[]).find(function(x){ return x.login===login; });
+        if(u&&typeof verifyPass==='function'&&verifyPass(pass,u.pass)&&typeof window.__pgnepOriginalDoLogin==='function'){
+          var err=$('login-error'); if(err) err.style.display='none';
+          var r=window.__pgnepOriginalDoLogin.apply(this,arguments);
+          Promise.resolve(r).then(function(){
+            var c=moi(); if(!c||norm(c.login)!==login) return;
+            c.email=c.email||u.email||(login+'@pgnep-menaet.ci');
+            if(!window._doLoginFirebase&&window.PGSB&&window.PGSB.afterLogin) window.PGSB.afterLogin(login,pass);
+            /* mémorisé après coup : un essai précédent avec un mauvais mot de passe ne peut plus écraser le bon */
+            setTimeout(function(){ if(moi()===c&&window.PGNEP_OFFLINE&&window.PGNEP_OFFLINE.remember) window.PGNEP_OFFLINE.remember(login,pass,c); },2500);
+            /* serveur injoignable ou saturé : la reprise automatique ouvrira la session plus tard */
+            setTimeout(function(){ if(moi()===c&&!session()) c.offline=true; },20000);
+          });
+          return r;
+        }
+      }catch(e){ console.warn('[PGLEG] connexion locale',e); }
+      return prev.apply(this,arguments);
+    };
+    w.__pgleg=1; w.__off=1; window.doLogin=w; try{ (0,eval)('doLogin=window.doLogin'); }catch(e){}
+  }
+
+  /* Au retour du réseau : un rechargement, étalé de 0 à 20 s pour ne pas saturer le serveur */
+  window.addEventListener('online',function(){
+    setTimeout(function(){ dernier=0; Object.keys(abos).forEach(function(k){ abos[k].t=0; }); if(moi()&&typeof window._loadFirebaseDB==='function') window._loadFirebaseDB().catch(function(){}); },Math.random()*20000);
+  });
+
+  /* ── Secours : le fichier chargé depuis les serveurs Google n'est pas arrivé → connexion Supabase quand même ── */
+  var COLS=['users','ecoles','eleves','notes','corbeille'];
+  function majEcran(){ try{ if(moi()&&typeof updateStats==='function'){ updateStats(); refreshUI(); } }catch(e){} }
+  function installerSecours(){
+    if(window._fb||!window.PGSB||!window.PGSB.active||typeof window.PGSB.install!=='function') return;
+    window._fb={}; window._fbDB={};
+    window._loadFirebaseDB=function(){
+      return Promise.all(COLS.map(function(c){ return window._fb.getAll(c); })).then(function(res){
+        if(!res[0].length) return;                              /* jamais de remplacement par du vide */
+        COLS.forEach(function(c,i){
+          if(res[i].length) DB[c]=res[i];
+          window._fb.listen(c,function(d){ if(d.length){ DB[c]=d; majEcran(); } });
+        });
+        try{ if(window.PGSYNC) window.PGSYNC.mergePending(); }catch(e){}
+      });
+    };
+    window.PGSB.install();
+  }
+
+  function tout(){ [installerEnvoi,installerEcoute,installerChargement].forEach(function(f){ try{ f(); }catch(e){ console.warn('[PGLEG]',e); } }); }
+  window.addEventListener('load',function(){ try{ installerSecours(); }catch(e){ console.warn('[PGLEG] secours',e); }
+    setTimeout(function(){ tout(); try{ installerConnexion(); }catch(e){ console.warn('[PGLEG]',e); } },1500); });
+})();
+</script>
+<script id="pgnep-login-garde">
+/* PGNEP — Garde d'affichage : après une connexion réussie, l'écran de connexion ne doit jamais rester par-dessus l'application (module additif) */
+(function(){
+ if(window.__pgLoginGarde)return;window.__pgLoginGarde=1;
+ var mine=false;
+ function cu(){try{return (0,eval)('typeof currentUser!=="undefined"?currentUser:null');}catch(e){return null;}}
+ function tick(){
+   try{
+     var ls=document.getElementById('login-screen'),app=document.getElementById('app');if(!ls||!app)return;
+     var u=cu();
+     if(u&&app.classList.contains('visible')){
+       if(ls.style.getPropertyValue('display')!=='none'||ls.style.getPropertyPriority('display')!=='important'){ls.style.setProperty('display','none','important');}
+       ls.style.setProperty('visibility','hidden','important');ls.style.setProperty('pointer-events','none','important');mine=true;
+       if(app.style.display==='none')app.style.display='';
+     }else if(mine&&!u){
+       ls.style.removeProperty('display');ls.style.removeProperty('visibility');ls.style.removeProperty('pointer-events');
+       ls.style.display='flex';ls.style.visibility='visible';mine=false;
+     }
+   }catch(e){}
+ }
+ setInterval(tick,300);
+ try{new MutationObserver(tick).observe(document.getElementById('app')||document.body,{attributes:true,attributeFilter:['class','style']});}catch(e){}
+ document.addEventListener('click',tick,true);
+})();
+</script>
+<script id="pgnep-menu-mobile">
+/* PGNEP — Menu latéral mobile : le tiroir reste ouvert quand on déplie un groupe ; « Service Pédagogie » renommé ; corbeille durable (module additif) */
+(function(){
+ if(window.__pgMenuMob)return;window.__pgMenuMob=1;
+ var W=window,$=function(i){return document.getElementById(i);};
+ function ev(n){try{return (0,eval)(n);}catch(e){return undefined;}}
+ function isGroupHead(it){
+   if(!it)return false;
+   if(it.classList.contains('nav-esp-head')||it.classList.contains('nav-classe-head'))return true;
+   var n=it.nextElementSibling;return !!(n&&(n.classList.contains('nav-sub')||n.classList.contains('nav-sub2')));
+ }
+ function mobile(){return W.matchMedia&&W.matchMedia('(max-width:1024px)').matches;}
+ function bind(){
+   var sb=document.querySelector('.sidebar');if(!sb||sb.__pgmm)return;sb.__pgmm=1;
+   sb.addEventListener('click',function(e){
+     var it=e.target.closest&&e.target.closest('.nav-item');if(!it||!mobile())return;
+     if(!isGroupHead(it))return;
+     var was=sb.classList.contains('lp-open');
+     setTimeout(function(){   /* après l'écouteur d'origine qui refermait le tiroir */
+       if(was){sb.classList.add('lp-open');var ov=$('lp-overlay');if(ov)ov.classList.add('lp-active');}
+       var sub=it.nextElementSibling;
+       if(sub&&(sub.classList.contains('nav-sub')||sub.classList.contains('nav-sub2'))&&sub.classList.contains('open')){
+         try{sub.scrollIntoView({block:'nearest',behavior:'smooth'});}catch(x){}
+       }
+     },0);
+   },false);
+ }
+ /* le bouton ☰ ouvre directement le menu latéral, positionné sur la rubrique active */
+ function bindBurger(){
+   var b=$('lp-burger');if(!b||b.__pgmm)return;b.__pgmm=1;
+   b.addEventListener('click',function(){
+     setTimeout(function(){var sb=document.querySelector('.sidebar');if(sb&&sb.classList.contains('lp-open')){var a=sb.querySelector('.nav-item.active');if(a)try{a.scrollIntoView({block:'nearest'});}catch(x){}}},60);
+   });
+ }
+ /* clic en dehors du menu (zone de travail, barre du haut) → le menu se replie */
+ document.addEventListener('click',function(e){
+   if(!mobile())return;var sb=document.querySelector('.sidebar');if(!sb||!sb.classList.contains('lp-open'))return;
+   var t=e.target;if(!t||!t.closest)return;
+   if(t.closest('.sidebar')||t.closest('#lp-burger'))return;
+   sb.classList.remove('lp-open');var ov=$('lp-overlay');if(ov)ov.classList.remove('lp-active');
+ },true);
+ bind();bindBurger();setInterval(function(){bind();bindBurger();},1500);
+
+ /* ───── « Service Pédagogie » → « État des résultats des compositions » ───── */
+ var NOM='État des résultats des compositions';
+ try{Object.defineProperty(W.PAGE_LABELS||ev('PAGE_LABELS'),'service-pedagogie',{configurable:true,enumerable:true,get:function(){return NOM;},set:function(){}});}catch(e){}
+ function me(){try{var c=ev('typeof currentUser!=="undefined"?currentUser:null');return c;}catch(e){return null;}}
+ function permis(u){
+   if(!u)return false;
+   if(u.role==='admin'||u.login==='diomande'||u.role==='superadmin')return true;
+   return ['directeur','correspondant','cppp','cpi','cps','service_pedagogique','pedagogie'].indexOf(String(u.role||'').toLowerCase())>=0;
+ }
+ function renomme(){
+   var g=$('grp-sp');if(!g)return;
+   var l=g.querySelector('.nav-group-label');if(l&&l.textContent!==NOM)l.textContent=NOM;
+   var h=$('sp-head');if(h){var t=h.childNodes;for(var i=0;i<t.length;i++){if(t[i].nodeType===3&&/SERVICE|ÉTAT/i.test(t[i].textContent)&&t[i].textContent.trim()!==NOM.toUpperCase()){t[i].textContent=' '+NOM.toUpperCase()+' ';}}}
+   if(!permis(me()))g.style.display='none';
+   var tt=$('topbar-title'),p=$('page-service-pedagogie');if(tt&&p&&p.classList.contains('active')&&tt.textContent!==NOM)tt.textContent=NOM;
+ }
+ setInterval(renomme,700);setTimeout(renomme,200);
+ var sp0=W.showPage;
+ if(typeof sp0==='function'&&!sp0.__pgrn){
+   var w=function(n){
+     if(n==='service-pedagogie'&&!permis(me())){try{showNotif('Accès réservé (Directeur, correspondants, CPPP/CPI/CPS, Super Admin)','error');}catch(e){}return;}
+     var r=sp0.apply(this,arguments);if(n==='service-pedagogie'){var tt=$('topbar-title');if(tt)tt.textContent=NOM;}return r;};
+   w.__pgrn=1;W.showPage=w;try{(0,eval)('showPage=window.showPage');}catch(e){}
+ }
+
+ /* ───── Corbeille : suppression définitive durable, même hors réseau ───── */
+ var LSK='pgnep_cb_del',L=[];try{L=JSON.parse(localStorage.getItem(LSK)||'[]')||[];}catch(e){L=[];}
+ function persist(){try{localStorage.setItem(LSK,JSON.stringify(L));}catch(e){}}
+ function add(e,idx){var id=e&&(e.id||e.matricule||('corbeille-'+idx));if(id!=null&&L.indexOf(String(id))<0){L.push(String(id));persist();}}
+ function hookCb(){
+   var sd=W.supprimerDefinitif,vc=W.viderCorbeille;
+   if(typeof sd==='function'&&!sd.__pgcb){
+     var a=function(idx){var d=ev('DB'),e=d&&d.corbeille&&d.corbeille[idx],n0=d&&d.corbeille?d.corbeille.length:0;var r=sd.apply(this,arguments);try{if(d&&d.corbeille.length<n0)add(e,idx);}catch(x){}return r;};
+     a.__pgcb=1;W.supprimerDefinitif=a;try{(0,eval)('supprimerDefinitif=window.supprimerDefinitif');}catch(e){}
+   }
+   if(typeof vc==='function'&&!vc.__pgcb){
+     var b=function(){var d=ev('DB'),liste=d&&d.corbeille?d.corbeille.slice():[];var r=vc.apply(this,arguments);try{if(d){var rest={};d.corbeille.forEach(function(e){rest[String(e.id||e.matricule)]=1;});liste.forEach(function(e,i){if(!rest[String(e.id||e.matricule)])add(e,i);});}}catch(x){}return r;};
+     b.__pgcb=1;W.viderCorbeille=b;try{(0,eval)('viderCorbeille=window.viderCorbeille');}catch(e){}
+   }
+ }
+ function sweep(){
+   hookCb();if(!L.length)return;
+   var d=ev('DB');
+   if(d&&Array.isArray(d.corbeille)){
+     var n=d.corbeille.length;
+     d.corbeille=d.corbeille.filter(function(e){var id=e&&(e.id||e.matricule);return !(id!=null&&L.indexOf(String(id))>=0);});
+     if(d.corbeille.length!==n){try{ev('save')('corbeille');}catch(e){}try{ev('renderCorbeille')();}catch(e){}}
+   }
+   if(W._firebaseReady&&W._fb&&W._fb.del&&navigator.onLine!==false){
+     L.slice().forEach(function(id){
+       try{var p=W._fb.del('corbeille',id);(p&&p.then?p:Promise.resolve()).then(function(){var i=L.indexOf(id);if(i>=0){L.splice(i,1);persist();}},function(){});}catch(e){}
+     });
+   }
+ }
+ setInterval(sweep,3000);setTimeout(sweep,800);
+ W.addEventListener('online',function(){setTimeout(sweep,500);});
+})();
+</script>
+<script id="pgnep-pv-compos">
+/* PGNEP — PV DES COMPOS (relevés compo 1–4, DFA, fichier AGCP-DEPS) + État des résultats des compositions (classe) ; signature écran ; PDF / partage — module additif */
+(function(){
+ if(window.PGPV)return;
+ var W=window,$=function(i){return document.getElementById(i);};
+ function ev(n){try{return (0,eval)(n);}catch(e){return undefined;}}
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim();}
+ function D(){return ev('typeof DB!=="undefined"?DB:null')||{users:[],ecoles:[],eleves:[],notes:[]};}
+ function me(){try{var c=ev('typeof currentUser!=="undefined"?currentUser:null');if(!c)return null;return D().users.filter(function(u){return u.login===c.login;})[0]||c;}catch(e){return null;}}
+ function notif(m,t){try{showNotif(m,t||'info');}catch(e){}}
+ var CLS=['CP1','CP2','CE1','CE2','CM1'];
+ var EVS={c1:'composition1',c2:'composition2',c3:'composition3',c4:'composition4'};
+ var TIT={c1:'RÉSULTAT DE LA COMPOSITION N°1',c2:'RÉSULTAT DE LA COMPOSITION N°2',c3:'RÉSULTAT DE LA COMPOSITION N°3',c4:'RÉSULTAT DE LA COMPOSITION N°4 (DE PASSAGE)',dfa:'DÉCISION DE FIN D’ANNÉE',agcp:'FICHIER DFA À EXPORTER POUR L’AGCP-DEPS',bilan:'BILAN DE FIN D’ANNÉE'};
+ var st={mode:'pv',vue:'c1',ecole:'',classe:''};
+ function an(){return ev('typeof ANNEE_SCOLAIRE!=="undefined"?ANNEE_SCOLAIRE:""')||'2026-2027';}
+ function r2(x){return Math.round(x*100)/100;}
+ function f(x){return (Math.round(x*100)/100).toString().replace('.',',');}
+
+ /* ───────── calculs conformes au classeur Excel ───────── */
+ function mentionCompo(m){if(!(m>0))return '';if(m<5)return 'Insuffisant';if(m<=6)return 'Passable';if(m<8)return 'Assez bien';if(m<9)return 'Bien';return 'Très bien';}
+ function mentionDFA(m){if(!(m>0))return '';if(m<5)return 'Insuffisant';if(m<7)return 'Passable';if(m<8)return 'Assez bien';if(m<=9)return 'Bien';return 'Très bien';}
+ function sexe(e){var s=String(e.sexe||e.genre||'').trim().toUpperCase().charAt(0);return s==='F'?'F':(s==='M'?'M':'');}
+ function pupils(ecoleId,classe){
+   var list;try{list=ev('getScopeEleves')();}catch(e){list=D().eleves;}
+   return (list||[]).filter(function(e){return e.ecole_id===ecoleId&&e.classe===classe;}).sort(function(a,b){return (norm(a.nom)+' '+norm(a.prenoms)).localeCompare(norm(b.nom)+' '+norm(b.prenoms));});
+ }
+ function noteOf(eid,evt){var r=null;(D().notes||[]).some(function(n){if(n.eleve_id===eid&&n.eval_type===evt){r=n;return true;}return false;});return r;}
+ function rangs(vals){ /* vals: moyennes ; renvoie libellés de rang comme Excel (ex = ex æquo) */
+   return vals.map(function(v,i){
+     if(!(v>0))return '';
+     var r=1,eq=0;vals.forEach(function(w,j){if(w>v)r++;else if(w===v&&j!==i)eq++;});
+     return r+(eq>0?'ex':(r===1?'er':'è'));
+   });
+ }
+ function stats(rows,keyDec){ /* rows: {sexe,dec} */
+   var o={eff:{M:0,F:0,T:0},pre:{M:0,F:0,T:0},adm:{M:0,F:0,T:0},pct:{M:0,F:0,T:0}};
+   rows.forEach(function(r){var s=r.sexe||'';['T',s].forEach(function(k){if(!k)return;o.eff[k]++;if(r.dec!=='Abs'&&r.dec!=='Absent(e)')o.pre[k]++;if(r.dec==='A'||r.dec==='Admis(e)')o.adm[k]++;});});
+   ['M','F','T'].forEach(function(k){o.pct[k]=o.pre[k]>0?o.adm[k]/o.pre[k]*100:0;});
+   return o;
+ }
+ function releve(ecoleId,classe,c){
+   var P=pupils(ecoleId,classe),evt=EVS[c],cols=[],rows=[],E=0;
+   var notes=P.map(function(p){return noteOf(p.id,evt);});
+   notes.some(function(n){if(!n)return false;try{var sp=W.PGBAR&&W.PGBAR.spec?W.PGBAR.spec(n):null;if(sp&&sp.matieres){cols=sp.matieres.map(function(m){return {key:m.key,label:m.label||m.key,max:m.max||10};});E=+sp.echelle||0;return true;}}catch(e){}return false;});
+   if(!cols.length){var M=ev('typeof MATIERES!=="undefined"?MATIERES:null')||{},cl=M[classe]||[];cols=(cl||[]).map(function(m){return {key:m.key||m.id,label:m.label||m.nom||m.key,max:m.max||10};});}
+   if(!cols.length||!E){try{var pn={eleve_id:(P[0]||{}).id,eval_type:evt,classe:classe,notes:{},horodatage:new Date().toISOString()},sp0=W.PGBAR.spec(pn);if(sp0){if(!cols.length&&sp0.matieres)cols=sp0.matieres.map(function(m){return {key:m.key,label:m.label||m.key,max:m.max||10};});if(!E)E=+sp0.echelle||0;}}catch(e){}}
+   if(!E)E=(/^(CP1|CP2)$/.test(classe)?10:20);
+   P.forEach(function(p,i){
+     var n=notes[i],vals=cols.map(function(c0){if(!n||!n.notes)return null;var v=n.notes[c0.key];if(v===501||v==='501'||v===''||v==null)return null;var x=parseFloat(String(v).replace(',','.'));return isNaN(x)?null:x;});
+     var total=0;vals.forEach(function(v){if(v!=null)total+=v;});
+     var r10=0;
+     if(n){try{var cn=W.calcNote(n);r10=cn.maxMoy>0?cn.moy/cn.maxMoy*10:0;}catch(e){var s=0,m=0;cols.forEach(function(c0,k){if(vals[k]!=null){s+=vals[k];m+=c0.max;}});r10=m>0?s/m*10:0;}}
+     r10=r2(r10);var moy=r2(r10*E/10);
+     rows.push({p:p,sexe:sexe(p),vals:vals,total:r2(total),moy:moy,r10:r10,dec:r10>=5?'A':(r10===0?'Abs':'R'),ment:mentionCompo(r10),saisi:!!n});
+   });
+   var rg=rangs(rows.map(function(r){return r.r10;}));rows.forEach(function(r,i){r.rang=rg[i];});
+   var pcol=cols.map(function(c0,k){var pos=0,ok=0;rows.forEach(function(r){var v=r.vals[k];if(v!=null&&v>0){pos++;if(v/c0.max*10>=5)ok++;}});return pos>0?ok/pos*100:0;});
+   var pos=rows.filter(function(r){return r.r10>0;}).length,ok=rows.filter(function(r){return r.r10>=5;}).length;
+   return {E:E,cols:cols,rows:rows,pcol:pcol,pgen:pos>0?ok/pos*100:0,stats:stats(rows),saisis:rows.filter(function(r){return r.saisi;}).length};
+ }
+ function dfa(ecoleId,classe){
+   var R=['c1','c2','c3','c4'].map(function(c){return releve(ecoleId,classe,c);}),P=pupils(ecoleId,classe);
+   var E=R[0].E||R[1].E||R[2].E||R[3].E||10,passage=R[3].saisis>0,rows=P.map(function(p,i){
+     var a=R[0].rows[i].r10,b=R[1].rows[i].r10,c=R[2].rows[i].r10,j=R[3].rows[i].r10;
+     var vs=[a,b,c].filter(function(x){return x>0;}),I=vs.length?vs.reduce(function(s,x){return s+x;},0)/vs.length:0;
+     var K=passage?(I+j*2)/3:I;K=r2(K);
+     var dec=K>=5?'Admis(e)':(K===0?'Absent(e)':'Refusé(e)');
+     var q=function(x){return r2(x*E/10);};return {p:p,sexe:sexe(p),c1:a,c2:b,c3:c,I:r2(I),J:j,K:K,d1:q(a),d2:q(b),d3:q(c),dI:q(I),dJ:q(j),dK:q(K),dec:dec,ment:mentionDFA(K)};
+   });
+   var rg=rangs(rows.map(function(r){return r.K;}));rows.forEach(function(r,i){r.rang=rg[i];});
+   return {E:E,rows:rows,stats:stats(rows),passage:passage,R:R};
+ }
+ function pctCol(rows,k){var pos=0,ok=0;rows.forEach(function(r){if(r[k]>0){pos++;if(r[k]>=5)ok++;}});return pos>0?ok/pos*100:0;}
+
+ /* ───────── contexte / signatures ───────── */
+ function ecoleById(id){return (D().ecoles||[]).filter(function(e){return e.id===id;})[0]||null;}
+ function ctxDoc(){
+   var ec=ecoleById(st.ecole),c=W.PGHDR?W.PGHDR.ctx():{drena:'',iepp:''};
+   return {ecole:ec?ec.nom:'',drena:(ec&&ec.drena)||c.drena||'',iepp:(ec&&ec.iepp)||c.iepp||''};
+ }
+ function sigGet(role){try{var o=JSON.parse(localStorage.getItem('pgnep_pvsig')||'{}');var v=o[st.ecole+'|'+(role==='maitre'?st.classe:'')+'|'+role];if(v)return v;
+   if(role==='directeur'){var c=JSON.parse(localStorage.getItem('pgnep_cartes_cfg')||'{}');if(c[st.ecole]&&c[st.ecole].signature)return c[st.ecole].signature;}}catch(e){}return '';}
+ function sigSet(role,d){try{var o=JSON.parse(localStorage.getItem('pgnep_pvsig')||'{}');var k=st.ecole+'|'+(role==='maitre'?st.classe:'')+'|'+role;if(d)o[k]=d;else delete o[k];localStorage.setItem('pgnep_pvsig',JSON.stringify(o));}catch(e){notif('Signature non enregistrée (stockage plein)','error');}}
+ function nomsRole(){
+   var us=D().users||[],m='',d='';
+   us.forEach(function(u){var ev0=(u.ecole_val||u.structure_val);var ok=false;try{ok=ev0===st.ecole||ev('resolveEcoleId')(ev0)===st.ecole;}catch(e){ok=ev0===st.ecole;}
+     if(!ok)return;if(u.role==='directeur'&&!d)d=((u.nom||'')+' '+(u.prenoms||'')).trim();
+     if(u.role==='instituteur'&&String(u.structure_val||'')===st.classe&&!m)m=((u.nom||'')+' '+(u.prenoms||'')).trim();});
+   return {m:m,d:d};
+ }
+
+ /* ───────── rendu HTML des documents ───────── */
+ var CSS='<style>body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:10mm}table.pvt{border-collapse:collapse;width:100%;font-size:10px}.pvt th,.pvt td{border:1px solid #000;padding:2px 3px;text-align:center}.pvt td.l{text-align:left}.pvt th{background:#e5e7eb}.pvt td.y{background:#fef9c3}h2{text-align:center;font-size:14px;margin:8px 0 2px}.sub{text-align:center;font-size:11px;margin-bottom:6px}.sg{display:flex;justify-content:space-between;margin-top:14px;font-size:11px}.sg div{width:45%;text-align:center}.sg img{max-height:70px;max-width:100%}.sg .bx{height:70px}.st{border-collapse:collapse;font-size:10px;margin:8px 0}.st th,.st td{border:1px solid #000;padding:2px 6px;text-align:center}@page{size:A4 landscape;margin:8mm}@media print{.noprint{display:none}}</style>';
+ function head(){var c=ctxDoc();return W.PGHDR?W.PGHDR.block(c.drena,c.iepp,an(),{css:1}):'';}
+ function foot(){
+   var nm=nomsRole(),sm=sigGet('maitre'),sd=sigGet('directeur'),ec=ecoleById(st.ecole);
+   var d=new Date(),dt=d.toLocaleDateString('fr-FR');
+   return '<p style="text-align:right;font-size:11px;margin:10px 0 0">Fait à '+esc((ec&&(ec.localite||ec.commune))||'………………………')+', le '+dt+'</p><div class="sg"><div><b>LE(A) MAÎTRE(SSE) CHARGÉ(E) DU COURS</b><div class="bx">'+(sm?'<img src="'+sm+'" alt="">':'')+'</div>'+esc(nm.m)+'</div><div><b>LE DIRECTEUR D’ÉCOLE</b><div class="bx">'+(sd?'<img src="'+sd+'" alt="">':'')+'</div>'+esc(nm.d)+'</div></div>';
+ }
+ function statBlock(S,lib){
+   function r(l,o,p){return '<tr><th style="text-align:left">'+l+'</th><td>'+o.M+(p?'':'')+'</td><td>'+o.F+'</td><td>'+o.T+'</td></tr>';}
+   return '<table class="st"><tr><th>STATISTIQUES</th><th>M</th><th>F</th><th>T</th></tr>'+r('EFFECTIFS',S.eff)+r('PRÉSENTS',S.pre)+r(lib||'ADMIS',S.adm)+'<tr><th style="text-align:left">% DE RÉUSSITE</th><td>'+f(S.pct.M)+'</td><td>'+f(S.pct.F)+'</td><td>'+f(S.pct.T)+'</td></tr></table>';
+ }
+ function docReleve(c){
+   var R=releve(st.ecole,st.classe,c),cx=ctxDoc();
+   var h='<tr><th>Rang</th><th>Nom</th><th>Prénoms</th><th>Genre</th>'+R.cols.map(function(k){return '<th>'+esc(k.label)+'<br>/'+k.max+'</th>';}).join('')+'<th>Total</th><th>Moyenne /'+R.E+'</th><th>Décision</th><th>Mention</th></tr>';
+   var b=R.rows.map(function(r){return '<tr><td>'+r.rang+'</td><td class="l">'+esc(r.p.nom)+'</td><td class="l">'+esc(r.p.prenoms)+'</td><td>'+r.sexe+'</td>'+r.vals.map(function(v){return '<td>'+(v==null?'':f(v))+'</td>';}).join('')+'<td>'+f(r.total)+'</td><td class="y">'+(r.moy?f(r.moy):'')+'</td><td class="y">'+r.dec+'</td><td class="y">'+r.ment+'</td></tr>';}).join('');
+   var pc='<tr><th colspan="4" style="text-align:right">% DE RÉUSSITE PAR DISCIPLINE</th>'+R.pcol.map(function(x){return '<th>'+f(x)+'</th>';}).join('')+'<th colspan="2" style="text-align:right">POURCENTAGE GÉNÉRAL</th><th colspan="2">'+f(R.pgen)+' %</th></tr>';
+   return head()+'<h2>'+TIT[c]+' — '+st.classe+'</h2><div class="sub">EPP : <b>'+esc(cx.ecole)+'</b> — Année scolaire '+esc(an())+'</div><table class="pvt">'+h+b+pc+'</table>'+statBlock(R.stats)+foot();
+ }
+ function docDFA(){
+   var X=dfa(st.ecole,st.classe),cx=ctxDoc();
+   var h='<tr><th>Rang</th><th>Matricule</th><th>Nom</th><th>Prénoms</th><th>Genre</th><th>Préap./Compo 1</th><th>Compo 2</th><th>Compo 3</th><th>Moyenne /'+X.E+'</th><th>Compo de passage /'+X.E+'</th><th>Moyenne annuelle /'+X.E+'</th><th>DFA</th><th>Mention</th></tr>';
+   var b=X.rows.map(function(r){return '<tr><td>'+r.rang+'</td><td>'+esc(r.p.matricule||'')+'</td><td class="l">'+esc(r.p.nom)+'</td><td class="l">'+esc(r.p.prenoms)+'</td><td>'+r.sexe+'</td><td>'+(r.d1?f(r.d1):'')+'</td><td>'+(r.d2?f(r.d2):'')+'</td><td>'+(r.d3?f(r.d3):'')+'</td><td>'+(r.dI?f(r.dI):'')+'</td><td>'+(r.dJ?f(r.dJ):'')+'</td><td class="y">'+(r.dK?f(r.dK):'')+'</td><td class="y">'+r.dec+'</td><td class="y">'+r.ment+'</td></tr>';}).join('');
+   var pc='<tr><th colspan="5" style="text-align:right">% DE RÉUSSITE</th>'+['c1','c2','c3','I','J','K'].map(function(k){return '<th>'+f(pctCol(X.rows,k))+'</th>';}).join('')+'<th colspan="2">'+X.rows.filter(function(r){return r.dec==='Admis(e)';}).length+' Admis</th></tr>';
+   return head()+'<h2>'+TIT.dfa+' ('+st.classe+')</h2><div class="sub">EPP : <b>'+esc(cx.ecole)+'</b> — Année scolaire '+esc(an())+(X.passage?'':' — <i>Compo de passage non saisie : décision provisoire (moyenne des compos 1–3)</i>')+'</div><table class="pvt">'+h+b+pc+'</table>'+statBlock(X.stats)+foot();
+ }
+ function statClasse(c){ /* synthèse d'une composition pour la classe */
+   var R=releve(st.ecole,st.classe,c),S=R.stats,min=-1,mn=101;
+   R.pcol.forEach(function(p,k){if(R.cols[k]&&p<mn&&R.rows.some(function(r){return r.vals[k]>0;})){mn=p;min=k;}});
+   return {R:R,S:S,faible:min>=0?R.cols[min].label+' ('+f(mn)+' %)':'—'};
+ }
+ function docEtat(c){
+   var cx=ctxDoc(),lib={c1:'1ère composition',c2:'2ème composition',c3:'3ème composition',c4:'4ème composition / Passage'}[c];
+   var s=statClasse(c),S=s.S,abs=S.eff.T-S.pre.T;
+   var tr=function(l,a,b,t){return '<tr><th style="text-align:left">'+l+'</th><td>'+a+'</td><td>'+b+'</td><td>'+t+'</td></tr>';};
+   var tab='<table class="pvt" style="max-width:640px;margin:8px auto"><tr><th>Indicateur</th><th>Garçons</th><th>Filles</th><th>Total</th></tr>'+
+    tr('Effectif inscrit',S.eff.M,S.eff.F,S.eff.T)+tr('Présents',S.pre.M,S.pre.F,S.pre.T)+tr('Absents',S.eff.M-S.pre.M,S.eff.F-S.pre.F,abs)+
+    tr('Admis (moy. ≥ 5/10)',S.adm.M,S.adm.F,S.adm.T)+tr('Échecs',S.pre.M-S.adm.M,S.pre.F-S.adm.F,S.pre.T-S.adm.T)+
+    tr('Taux d’admis (%)',f(S.pct.M),f(S.pct.F),f(S.pct.T))+tr('Taux d’échec (%)',S.pre.M?f(100-S.pct.M):'0',S.pre.F?f(100-S.pct.F):'0',S.pre.T?f(100-S.pct.T):'0')+
+    '</table><p style="text-align:center;font-size:11px">Matière la plus faible : <b>'+esc(s.faible)+'</b></p>';
+   var dis='<table class="pvt" style="max-width:640px;margin:8px auto"><tr><th>Discipline</th><th>% de réussite</th></tr>'+s.R.cols.map(function(k,i){return '<tr><td class="l">'+esc(k.label)+'</td><td>'+f(s.R.pcol[i])+'</td></tr>';}).join('')+'</table>';
+   return head()+'<h2>ÉTAT DES RÉSULTATS — '+lib.toUpperCase()+' — '+st.classe+'</h2><div class="sub">EPP : <b>'+esc(cx.ecole)+'</b> — Année scolaire '+esc(an())+'</div>'+tab+dis+foot();
+ }
+ function docBilan(){
+   var X=dfa(st.ecole,st.classe),S=X.stats,cx=ctxDoc();
+   var ad=X.rows.filter(function(r){return r.dec==='Admis(e)';}),re=X.rows.filter(function(r){return r.dec==='Refusé(e)';}),ab=X.rows.filter(function(r){return r.dec==='Absent(e)';});
+   function cnt(a,s){return a.filter(function(r){return r.sexe===s;}).length;}
+   var tr=function(l,a){return '<tr><th style="text-align:left">'+l+'</th><td>'+cnt(a,'M')+'</td><td>'+cnt(a,'F')+'</td><td>'+a.length+'</td></tr>';};
+   var tab='<table class="pvt" style="max-width:640px;margin:8px auto"><tr><th>Décision de fin d’année</th><th>Garçons</th><th>Filles</th><th>Total</th></tr>'+tr('Effectif inscrit',X.rows)+tr('Admis(es)',ad)+tr('Refusé(e)s',re)+tr('Absent(e)s',ab)+
+    '<tr><th style="text-align:left">% de réussite (admis / présents)</th><td>'+f(S.pct.M)+'</td><td>'+f(S.pct.F)+'</td><td>'+f(S.pct.T)+'</td></tr></table>';
+   var rec='<table class="pvt" style="max-width:640px;margin:8px auto"><tr><th>Composition</th><th>Présents</th><th>Admis</th><th>% de réussite</th></tr>'+['c1','c2','c3','c4'].map(function(c,i){var s=X.R[i].stats;return '<tr><td class="l">'+(i<3?'Composition '+(i+1):'Composition de passage')+'</td><td>'+s.pre.T+'</td><td>'+s.adm.T+'</td><td>'+f(s.pct.T)+'</td></tr>';}).join('')+'</table>';
+   return head()+'<h2>'+TIT.bilan+' — '+st.classe+'</h2><div class="sub">EPP : <b>'+esc(cx.ecole)+'</b> — Année scolaire '+esc(an())+(X.passage?'':' — <i>décision provisoire (compo de passage non saisie)</i>')+'</div>'+tab+rec+foot();
+ }
+ function docHtml(){
+   if(st.mode==='etat')return st.vue==='bilan'?docBilan():docEtat(st.vue);
+   if(st.vue==='dfa')return docDFA();
+   return docReleve(st.vue);
+ }
+ function titre(){return (st.mode==='etat'?'Etat-resultats-':'PV-')+(TIT[st.vue]||st.vue).replace(/[^A-Za-z0-9]+/g,'-').slice(0,40)+'-'+st.classe;}
+
+ /* ───────── XLSX minimal (hors réseau) ───────── */
+ var CRC=null;function crc(b){if(!CRC){CRC=[];for(var n=0;n<256;n++){var c=n;for(var k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;CRC[n]=c>>>0;}}var c2=0xFFFFFFFF;for(var i=0;i<b.length;i++)c2=CRC[(c2^b[i])&255]^(c2>>>8);return (c2^0xFFFFFFFF)>>>0;}
+ function u8(s){return new TextEncoder().encode(s);}
+ function zip(files){
+   var parts=[],cen=[],off=0;
+   function w16(a,v){a.push(v&255,(v>>8)&255);}function w32(a,v){a.push(v&255,(v>>>8)&255,(v>>>16)&255,(v>>>24)&255);}
+   files.forEach(function(fl){var nm=u8(fl.n),d=u8(fl.d),c=crc(d),h=[];
+     w32(h,0x04034b50);w16(h,20);w16(h,0x0800);w16(h,0);w16(h,0);w16(h,0x21);w32(h,c);w32(h,d.length);w32(h,d.length);w16(h,nm.length);w16(h,0);
+     parts.push(new Uint8Array(h),nm,d);
+     var e=[];w32(e,0x02014b50);w16(e,20);w16(e,20);w16(e,0x0800);w16(e,0);w16(e,0);w16(e,0x21);w32(e,c);w32(e,d.length);w32(e,d.length);w16(e,nm.length);w16(e,0);w16(e,0);w16(e,0);w16(e,0);w32(e,0);w32(e,off);
+     cen.push(new Uint8Array(e),nm);off+=h.length+nm.length+d.length;});
+   var cs=0;cen.forEach(function(x){cs+=x.length;});var z=[];w32(z,0x06054b50);w16(z,0);w16(z,0);w16(z,files.length);w16(z,files.length);w32(z,cs);w32(z,off);w16(z,0);
+   return new Blob(parts.concat(cen,[new Uint8Array(z)]),{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+ }
+ function colL(i){var s='';i++;while(i>0){var m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=Math.floor((i-1)/26);}return s;}
+ function xlsx(rows,sheet){
+   var sd=rows.map(function(r,i){return '<row r="'+(i+1)+'">'+r.map(function(v,j){var ref=colL(j)+(i+1);return (typeof v==='number')?'<c r="'+ref+'"><v>'+v+'</v></c>':'<c r="'+ref+'" t="inlineStr"><is><t>'+esc(v)+'</t></is></c>';}).join('')+'</row>';}).join('');
+   return zip([
+    {n:'[Content_Types].xml',d:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'},
+    {n:'_rels/.rels',d:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},
+    {n:'xl/workbook.xml',d:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="'+esc(sheet||'Feuil1')+'" sheetId="1" r:id="rId1"/></sheets></workbook>'},
+    {n:'xl/_rels/workbook.xml.rels',d:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'},
+    {n:'xl/worksheets/sheet1.xml',d:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'+sd+'</sheetData></worksheet>'}]);
+ }
+ function dlBlob(b,name){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},4000);}
+ function annee4(){var m=String(an()).match(/(\d{4}).*?(\d{4})/);return m?m[1].slice(2)+m[2].slice(2):String(an()).replace(/\D/g,'').slice(2,6);}
+ function rowsAGCP(){var X=dfa(st.ecole,st.classe),a=annee4();return [['annee','matricule','dfa']].concat(X.rows.filter(function(r){return r.p.matricule;}).map(function(r){return [a,String(r.p.matricule).toUpperCase(),r.K>=5?'A':'R'];}));}
+ function rowsVue(){
+   if(st.vue==='dfa'){var X=dfa(st.ecole,st.classe);return [['Rang','Matricule','Nom','Prénoms','Genre','Compo 1','Compo 2','Compo 3','Moyenne','Compo de passage','Moyenne annuelle','DFA','Mention']].concat(X.rows.map(function(r){return [r.rang,r.p.matricule||'',r.p.nom||'',r.p.prenoms||'',r.sexe,r.d1,r.d2,r.d3,r.dI,r.dJ,r.dK,r.dec,r.ment];}));}
+   var R=releve(st.ecole,st.classe,st.vue);return [['Rang','Nom','Prénoms','Genre'].concat(R.cols.map(function(k){return k.label+' /'+k.max;}),['Total','Moyenne /'+R.E,'Décision','Mention'])].concat(R.rows.map(function(r){return [r.rang,r.p.nom||'',r.p.prenoms||'',r.sexe].concat(r.vals.map(function(v){return v==null?'':v;}),[r.total,r.moy,r.dec,r.ment]);}));
+ }
+
+ /* ───────── PDF / partage / impression ───────── */
+ function loadScript(u){return new Promise(function(ok,ko){if(W.html2pdf)return ok();var s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=ko;document.head.appendChild(s);});}
+ function htmlToPdfBlob(html){
+   return loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js').then(function(){
+     var fr=document.createElement('iframe');fr.style.cssText='position:fixed;left:-3000px;top:0;width:1120px;height:800px;border:0';document.body.appendChild(fr);
+     var d=fr.contentDocument;d.open();d.write('<!doctype html><html><head><meta charset="utf-8"></head><body>'+html+'</body></html>');d.close();
+     return new Promise(function(r){setTimeout(r,500);}).then(function(){
+       return W.html2pdf().set({margin:6,filename:'doc.pdf',image:{type:'jpeg',quality:0.95},html2canvas:{scale:2,useCORS:true},jsPDF:{unit:'mm',format:'a4',orientation:'landscape'}}).from(d.body).outputPdf('blob');
+     }).then(function(b){fr.remove();return b;},function(e){fr.remove();throw e;});
+   });
+ }
+ function partager(html,nom){
+   notif('Préparation du PDF…','info');
+   return htmlToPdfBlob(html).then(function(blob){
+     var file=new File([blob],nom+'.pdf',{type:'application/pdf'});
+     if(navigator.canShare&&navigator.canShare({files:[file]})){return navigator.share({files:[file],title:nom,text:nom}).catch(function(){});}
+     dlBlob(blob,nom+'.pdf');
+     var t=encodeURIComponent(nom+' — document PDF téléchargé, à joindre au message.');
+     boxPartage(t,nom);
+   },function(){
+     notif('PDF indisponible hors connexion : choisissez « Enregistrer au format PDF » dans la fenêtre d’impression.','info');
+     imprimer(html,nom);
+   });
+ }
+ function boxPartage(t,nom){
+   var o=document.createElement('div');o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100000;display:flex;align-items:center;justify-content:center;padding:14px';
+   o.innerHTML='<div style="background:#fff;border-radius:12px;padding:18px;max-width:340px;width:100%;font:14px Arial"><b>PDF téléchargé</b><p style="margin:8px 0">Joignez le fichier « '+esc(nom)+'.pdf » (dossier Téléchargements) :</p><a style="display:block;padding:10px;background:#25D366;color:#fff;border-radius:8px;text-align:center;margin:6px 0;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text='+t+'">WhatsApp</a><a style="display:block;padding:10px;background:#2563EB;color:#fff;border-radius:8px;text-align:center;margin:6px 0;text-decoration:none" href="mailto:?subject='+encodeURIComponent(nom)+'&body='+t+'">E-mail</a><button style="width:100%;padding:10px;margin-top:6px" id="pvbx">Fermer</button></div>';
+   document.body.appendChild(o);o.querySelector('#pvbx').onclick=function(){o.remove();};
+ }
+ function imprimer(html,nom){
+   var w=W.open('','_blank');if(!w){notif('Autorisez les fenêtres pop-up pour imprimer','error');return;}
+   w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>'+esc(nom)+'</title>'+CSS+'</head><body>'+html+'</body></html>');w.document.close();
+ }
+ W.PGSHARE={fromHtml:partager,print:imprimer,pdf:htmlToPdfBlob};
+
+ /* bouton « Partager PDF » ajouté aux autres fenêtres d'impression de l'application */
+ (function(){var prev=W.open;if(prev.__pgsh)return;
+  var n=function(){var w=prev.apply(this,arguments);try{if(w){var tries=0,iv=setInterval(function(){tries++;try{var bar=w.document&&w.document.getElementById('pgp-bar');if(bar&&!w.document.getElementById('pgp-share')){clearInterval(iv);var b=w.document.createElement('button');b.id='pgp-share';b.textContent='📤 PDF / Partager';b.style.cssText='margin-left:8px;padding:6px 12px;border:0;border-radius:6px;background:#16A34A;color:#fff;font-weight:700;cursor:pointer';b.onclick=function(){var h=w.document.documentElement.outerHTML.replace(/<div id="pgp-bar"[\s\S]*?<\/div>/,'');W.PGSHARE.fromHtml(h.replace(/^[\s\S]*?<body[^>]*>/i,'').replace(/<\/body>[\s\S]*$/i,''),(w.document.title||'document').replace(/[^\w-]+/g,'-'));};bar.appendChild(b);}}catch(e){}if(tries>20)clearInterval(iv);},250);}}catch(e){}return w;};
+  n.__pgsh=1;W.open=n;})();
+
+ /* ───────── pages ───────── */
+ function pad(id,role){
+   return '<div style="flex:1;min-width:250px"><b style="font-size:12px">'+(role==='maitre'?'Signature du maître / de la maîtresse':'Signature du directeur')+'</b><canvas id="'+id+'" width="400" height="140" style="display:block;width:100%;max-width:400px;height:140px;border:1px dashed #94A3B8;border-radius:8px;background:#fff;touch-action:none"></canvas><div style="margin-top:4px;display:flex;gap:6px"><button class="btn btn-secondary" data-pv="sgsave" data-r="'+role+'">Enregistrer</button><button class="btn btn-secondary" data-pv="sgclr" data-r="'+role+'">Effacer</button></div></div>';
+ }
+ function bindPad(id,role){
+   var c=$(id);if(!c)return;var g=c.getContext('2d'),dr=false,dirty=false;g.lineWidth=2.4;g.lineCap='round';g.strokeStyle='#111';
+   var img=sigGet(role);if(img){var i=new Image();i.onload=function(){g.drawImage(i,0,0,c.width,c.height);};i.src=img;}
+   function pos(e){var r=c.getBoundingClientRect();return {x:(e.clientX-r.left)*c.width/r.width,y:(e.clientY-r.top)*c.height/r.height};}
+   c.addEventListener('pointerdown',function(e){dr=true;dirty=true;var p=pos(e);g.beginPath();g.moveTo(p.x,p.y);try{c.setPointerCapture(e.pointerId);}catch(x){}e.preventDefault();});
+   c.addEventListener('pointermove',function(e){if(!dr)return;var p=pos(e);g.lineTo(p.x,p.y);g.stroke();e.preventDefault();});
+   ['pointerup','pointercancel','pointerleave'].forEach(function(t){c.addEventListener(t,function(){dr=false;});});
+   c.__save=function(){if(!dirty&&!img){notif('Dessinez d’abord la signature','info');return;}
+     /* fond transparent : on enlève le blanc */ var s=document.createElement('canvas');s.width=c.width;s.height=c.height;var sg=s.getContext('2d');sg.drawImage(c,0,0);
+     var d=sg.getImageData(0,0,s.width,s.height),a=d.data;for(var k=0;k<a.length;k+=4){if(a[k]>240&&a[k+1]>240&&a[k+2]>240)a[k+3]=0;}sg.putImageData(d,0,0);
+     sigSet(role,s.toDataURL('image/png'));notif('✅ Signature enregistrée sur cet appareil','success');render();};
+   c.__clr=function(){g.clearRect(0,0,c.width,c.height);dirty=false;img='';sigSet(role,'');render();};
+ }
+ function ensure(){
+   var ref=$('page-comptes');if(!ref||!ref.parentNode)return null;
+   ['pv-compos','etat-compos'].forEach(function(n){if($('page-'+n))return;var p=document.createElement('div');p.id='page-'+n;p.className='page';p.innerHTML='<div id="pv-root-'+n+'"></div>';ref.parentNode.appendChild(p);
+     p.addEventListener('click',onClick);p.addEventListener('change',onChange);});
+   try{var PL=ev('PAGE_LABELS');PL['pv-compos']='PV des compos';PL['etat-compos']='État des résultats des compositions';}catch(e){}
+   return true;
+ }
+ function ecolesVisibles(){
+   var ids={},list;try{list=ev('getScopeEleves')();}catch(e){list=[];}
+   (list||[]).forEach(function(e){if(e.ecole_id&&CLS.indexOf(e.classe)>=0)ids[e.ecole_id]=1;});
+   return Object.keys(ids).map(function(id){var e=ecoleById(id);return {id:id,nom:e?e.nom:id};}).sort(function(a,b){return a.nom.localeCompare(b.nom);});
+ }
+ function classesDe(ecoleId){var s={};pupils0(ecoleId).forEach(function(e){s[e.classe]=1;});return CLS.filter(function(c){return s[c];});}
+ function pupils0(ecoleId){var l;try{l=ev('getScopeEleves')();}catch(e){l=[];}return (l||[]).filter(function(e){return e.ecole_id===ecoleId;});}
+ function init(){
+   var es=ecolesVisibles(),u=me();
+   if(!st.ecole||!es.some(function(e){return e.id===st.ecole;})){var c=W.PGHDR?W.PGHDR.ctx():{};st.ecole=(c.ecoleId&&es.some(function(e){return e.id===c.ecoleId;}))?c.ecoleId:(es[0]?es[0].id:'');}
+   var cs=classesDe(st.ecole);
+   if(!cs.indexOf(st.classe)<0||cs.indexOf(st.classe)<0){st.classe=(u&&u.role==='instituteur'&&cs.indexOf(u.structure_val)>=0)?u.structure_val:(cs[0]||'');}
+   return {es:es,cs:cs};
+ }
+ var VUES={pv:[['c1','Relevé Notes & Bilan compo 1'],['c2','Relevé Notes & Bilan compo 2'],['c3','Relevé Notes & Bilan compo 3'],['c4','Relevé Notes & Bilan compo 4 ou passage'],['dfa','DFA : Décision de Fin d’Année'],['agcp','Fichier DFA à exporter pour l’AGCP-DEPS']],
+   etat:[['c1','1ère composition'],['c2','2ème composition'],['c3','3ème composition'],['c4','4ème composition ou Passage'],['bilan','BILAN DE FIN D’ANNÉE']]};
+ function render(){
+   var pg=$('pv-root-'+(st.mode==='pv'?'pv-compos':'etat-compos'));if(!pg)return;
+   var I=init(),tit=(VUES[st.mode].filter(function(v){return v[0]===st.vue;})[0]||['',''])[1];
+   var opt=function(a,v,l){return '<option value="'+esc(v)+'"'+(a===v?' selected':'')+'>'+esc(l)+'</option>';};
+   var h='<div class="card" style="padding:12px"><h3 style="margin:0 0 8px">'+(st.mode==='pv'?'📑 PV DES COMPOS':'📈 ÉTAT DES RÉSULTATS DES COMPOSITIONS')+' — <span style="font-weight:400">'+esc(tit)+'</span></h3>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px"><select class="filter-select" data-pv="ecole" style="max-width:100%">'+I.es.map(function(e){return opt(st.ecole,e.id,e.nom);}).join('')+'</select>'+
+    '<select class="filter-select" data-pv="classe">'+I.cs.map(function(c){return opt(st.classe,c,c);}).join('')+'</select>'+
+    '<select class="filter-select" data-pv="vue">'+VUES[st.mode].map(function(v){return opt(st.vue,v[0],v[1]);}).join('')+'</select></div>';
+   if(!I.es.length||!st.classe){pg.innerHTML=h+'<p>Aucun élève de CP1 à CM1 dans votre périmètre. Ce menu concerne uniquement les classes CP1 à CM1.</p></div>';return;}
+   h+='<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">';
+   if(st.vue!=='agcp'){h+='<button class="btn btn-primary" data-pv="print">🖨️ Imprimer</button><button class="btn btn-secondary" data-pv="share">📤 PDF / Partager (WhatsApp, e-mail)</button>';}
+   if(st.mode==='pv'&&st.vue!=='agcp')h+='<button class="btn btn-secondary" data-pv="xls">📊 Excel</button>';
+   if(st.vue==='agcp')h+='<button class="btn btn-primary" data-pv="agcp">⬇️ Télécharger DFA_Import.xlsx</button>';
+   h+='</div>';
+   if(st.vue==='agcp'){var rr=rowsAGCP();h+='<p style="font-size:13px">Fichier au format du classeur (colonnes <b>annee · matricule · dfa</b>) : « A » si moyenne annuelle ≥ 5, « R » sinon. <b>'+(rr.length-1)+'</b> élève(s) avec matricule. '+(dfa(st.ecole,st.classe).passage?'':'<b style="color:#B45309">Compo de passage non saisie : décision provisoire.</b>')+'</p><div style="overflow:auto;max-height:50vh"><table class="pvt-s" style="border-collapse:collapse;font-size:12px">'+rr.slice(0,200).map(function(r,i){return '<tr>'+r.map(function(c){return (i?'<td':'<th')+' style="border:1px solid #CBD5E1;padding:3px 8px">'+esc(c)+(i?'</td>':'</th>');}).join('')+'</tr>';}).join('')+'</table></div>';}
+   else{h+='<div style="overflow:auto;border:1px solid #E2E8F0;border-radius:8px;padding:6px;background:#fff;max-width:100%"><div style="min-width:640px;transform-origin:top left" id="pv-prev">'+CSS+docHtml()+'</div></div>';}
+   h+='<details style="margin-top:12px"><summary style="cursor:pointer;font-weight:700">✍️ Signatures (dessinées au doigt ou à la souris, mémorisées sur cet appareil)</summary><div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:8px">'+pad('pv-pad-m','maitre')+pad('pv-pad-d','directeur')+'</div></details></div>';
+   var op=pg.querySelector('details');var wasOpen=op&&op.open;pg.innerHTML=h;
+   if(wasOpen){var d2=pg.querySelector('details');if(d2)d2.open=true;}
+   bindPad('pv-pad-m','maitre');bindPad('pv-pad-d','directeur');
+ }
+ function onChange(e){var t=e.target,k=t.getAttribute&&t.getAttribute('data-pv');if(!k)return;
+   if(k==='ecole'){st.ecole=t.value;st.classe='';}else if(k==='classe')st.classe=t.value;else if(k==='vue')st.vue=t.value;render();}
+ function onClick(e){
+   var b=e.target.closest&&e.target.closest('[data-pv]');if(!b||b.tagName==='SELECT')return;var k=b.getAttribute('data-pv');
+   if(k==='sgsave'){var c=$(b.getAttribute('data-r')==='maitre'?'pv-pad-m':'pv-pad-d');if(c&&c.__save)c.__save();return;}
+   if(k==='sgclr'){var c2=$(b.getAttribute('data-r')==='maitre'?'pv-pad-m':'pv-pad-d');if(c2&&c2.__clr)c2.__clr();return;}
+   var nm=titre();
+   if(k==='print')imprimer(docHtml(),nm);
+   else if(k==='share')partager(docHtml(),nm);
+   else if(k==='xls')dlBlob(xlsx(rowsVue(),'Feuil1'),nm+'.xlsx');
+   else if(k==='agcp')dlBlob(xlsx(rowsAGCP(),'DFA_Import'),'DFA_Import-'+st.classe+'-'+annee4()+'.xlsx');
+ }
+ function go(mode,vue){
+   var u=me();if(!u)return;ensure();st.mode=mode;st.vue=vue;
+   if(u.role==='instituteur'&&String(u.structure_val||'')==='CM2'){notif('Ce menu concerne les classes CP1 à CM1','info');return;}
+   ev('showPage')(mode==='pv'?'pv-compos':'etat-compos');render();
+ }
+ /* bibliothèques Excel / Word / PDF : préchargées une fois en ligne (le service worker les garde) → exports possibles hors réseau */
+ function prefetchLibs(){
+   try{if(navigator.onLine===false||!navigator.serviceWorker||!navigator.serviceWorker.controller)return;
+     var k='pgnep_libs_pref',t=+localStorage.getItem(k)||0;if(Date.now()-t<864e5*3)return;localStorage.setItem(k,String(Date.now()));
+     ['https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js','https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js','https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js','https://cdnjs.cloudflare.com/ajax/libs/docx/7.8.2/docx.umd.min.js','https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js'].forEach(function(u){fetch(u,{mode:'no-cors'}).catch(function(){});});
+   }catch(e){}
+ }
+ setTimeout(prefetchLibs,25000);
+ W.PGPV={go:go,releve:releve,dfa:dfa,rowsAGCP:rowsAGCP,xlsx:xlsx,state:st,mentionCompo:mentionCompo,mentionDFA:mentionDFA,annee4:annee4};
+
+ /* ───────── entrées de menu ───────── */
+ function groupe(id,lib,icone,mode){
+   var wrap=document.createDocumentFragment(),h=document.createElement('div');h.className='nav-item nav-esp-head';h.id=id+'-head';h.style.display='flex';
+   h.innerHTML='<span class="nav-icon">'+icone+'</span> '+lib+' <span class="esp-chevron">▸</span>';
+   var s=document.createElement('div');s.className='nav-sub';s.id=id+'-sub';
+   s.innerHTML=VUES[mode].map(function(v){return '<div class="nav-item nav-subitem" data-pvm="'+mode+'" data-pvv="'+v[0]+'"><span class="nav-icon">›</span> '+esc(v[1])+'</div>';}).join('');
+   h.addEventListener('click',function(){var o=!s.classList.contains('open');s.classList.toggle('open',o);h.classList.toggle('open',o);});
+   s.addEventListener('click',function(ev0){var it=ev0.target.closest('[data-pvm]');if(it)go(it.getAttribute('data-pvm'),it.getAttribute('data-pvv'));});
+   wrap.appendChild(h);wrap.appendChild(s);return wrap;
+ }
+ function menu(){
+   var u=me();var ok=!!u;
+   var sa=document.querySelector('.nav-item[onclick*="showPage(\'saisie\')"]');
+   if(sa&&!$('pvc-head')){var g=groupe('pvc','PV DES COMPOS','📑','pv');sa.parentNode.insertBefore(g,sa.nextSibling);}
+   var sg=$('nav-stats-global');
+   if(sg&&!$('etc-head')){var g2=groupe('etc','Etat des résultats des compositions','📈','etat');sg.parentNode.insertBefore(g2,sg);}
+   var hide=!ok||(u&&u.role==='instituteur'&&String(u.structure_val||'')==='CM2');
+   ['pvc-head','pvc-sub','etc-head','etc-sub'].forEach(function(i){var el=$(i);if(el)el.style.display=hide?'none':(i.slice(-3)==='sub'?'':'flex');});
+ }
+ setInterval(menu,1200);setTimeout(menu,400);
+})();
+</script>
+<script id="pgnep-sync-demarrage">
+/* PGNEP — Synchronisation au démarrage (une seule fois, discrète), rappel de mise à jour temporaire, tombeaux durables (aucune donnée supprimée par ce module, aucun localStorage/IndexedDB vidé) */
+(function(){
+ if(window.PGSD)return;
+ var W=window,$=function(i){return document.getElementById(i);};
+ function ev(n){try{return (0,eval)(n);}catch(e){return undefined;}}
+ function D(){return ev('typeof DB!=="undefined"?DB:null');}
+ function cu(){return ev('typeof currentUser!=="undefined"?currentUser:null');}
+
+ /* ───── journal des opérations de synchronisation ───── */
+ function log(m){try{var a=JSON.parse(localStorage.getItem('pgnep_sync_log')||'[]');a.push({t:new Date().toISOString(),m:String(m).slice(0,200)});localStorage.setItem('pgnep_sync_log',JSON.stringify(a.slice(-100)));}catch(e){}}
+
+ /* ───── bandeau discret ───── */
+ var tt=null;
+ function css(){if($('pgsd-css'))return;var s=document.createElement('style');s.id='pgsd-css';
+  s.textContent='#pgsd{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:100001;width:min(520px,calc(100% - 20px));background:#0F172A;color:#fff;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.35);padding:11px 14px;font:600 13px/1.4 system-ui,Arial,sans-serif;display:flex;flex-wrap:wrap;gap:8px;align-items:center}#pgsd .t{flex:1 1 200px}#pgsd button{border:0;border-radius:9px;padding:8px 12px;font:700 12px system-ui,Arial;cursor:pointer;background:rgba(255,255,255,.18);color:#fff}#pgsd button.go{background:#F77F00}';
+  document.head.appendChild(s);}
+ function close(){clearTimeout(tt);tt=null;var b=$('pgsd');if(b)b.remove();}
+ function show(html,btns,ms){
+  close();css();var b=document.createElement('div');b.id='pgsd';b.setAttribute('role','status');
+  b.innerHTML='<div class="t">'+html+'</div>';
+  (btns||[]).forEach(function(x){var e=document.createElement('button');e.textContent=x[0];if(x[2])e.className='go';e.onclick=function(){x[1]();};b.appendChild(e);});
+  document.body.appendChild(b);if(ms)tt=setTimeout(close,ms);return b;
+ }
+
+ /* ───── connexion réellement utilisable ? ───── */
+ function reachable(){
+  if(navigator.onLine===false)return Promise.resolve(false);
+  if(!/^https?:$/.test(location.protocol))return Promise.resolve(true);
+  return new Promise(function(ok){
+   var done=false,c=('AbortController' in W)?new AbortController():null,t0=Date.now();
+   var to=setTimeout(function(){if(!done){done=true;try{c&&c.abort();}catch(e){}ok(false);}},6000);
+   fetch(location.pathname+'?pgp='+Date.now(),{method:'HEAD',cache:'no-store',signal:c?c.signal:undefined}).then(function(r){if(done)return;done=true;clearTimeout(to);ok(!!r&&r.ok&&(Date.now()-t0)<5000);},function(){if(done)return;done=true;clearTimeout(to);ok(false);});
+  });
+ }
+ function pend(){try{return (W.PGSYNC&&W.PGSYNC.state?W.PGSYNC.state().pending:0)||0;}catch(e){return 0;}}
+ var running=false,retried=false;
+ function lancer(){
+  if(running)return;running=true;log('synchronisation lancée ('+pend()+' en attente)');
+  show('🔄 Synchronisation en cours…',[]);
+  var p=(W.PGSYNC&&W.PGSYNC.flush)?W.PGSYNC.flush(false):Promise.resolve({total:0,ok:0});
+  Promise.resolve(p).then(function(r){
+   running=false;var rest=pend();log('synchronisation terminée : '+((r&&r.ok)||0)+'/'+((r&&r.total)||0)+', reste '+rest);
+   if(rest>0)show('⚠️ Synchronisation incomplète ('+rest+' en attente). Vos données locales sont conservées.',[['Fermer',close]],7000);
+   else show('✅ Synchronisation terminée.',[],4000);
+  },function(e){running=false;log('échec synchronisation : '+(e&&e.message));show('⚠️ Synchronisation échouée. Vos données locales sont conservées.',[['Fermer',close]],7000);});
+ }
+ function reporter(){
+  show('📴 Connexion indisponible. Synchronisation reportée.',[['Réessayer plus tard',function(){close();if(!retried){retried=true;setTimeout(demarrage,120000);}} ],['Annuler',close]],10000);
+ }
+ function demarrage(){
+  reachable().then(function(ok){
+   if(!ok){log('démarrage : connexion indisponible');reporter();return;}
+   var n=pend();log('démarrage : connexion bonne, '+n+' en attente');
+   if(!n)return;                                   /* rien à envoyer : aucune notification */
+   var left=6,b=show('☁️ Connexion bonne. <span id="pgsd-n">Synchronisation automatique dans '+left+' s</span> · '+n+' élément(s) en attente',[['Synchroniser maintenant',function(){clearInterval(iv);lancer();},1],['Annuler',function(){clearInterval(iv);log('synchronisation annulée par l’utilisateur');close();}]]);
+   var iv=setInterval(function(){if(!$('pgsd-n')){clearInterval(iv);return;}left--;if(left<=0){clearInterval(iv);lancer();}else $('pgsd-n').textContent='Synchronisation automatique dans '+left+' s';},1000);
+  });
+ }
+ /* une seule vérification par démarrage, après la connexion de l'utilisateur */
+ (function(){var k=0,iv=setInterval(function(){k++;if(cu()&&D()){clearInterval(iv);if(W.__pgsdDone)return;W.__pgsdDone=1;setTimeout(demarrage,3500);}else if(k>180)clearInterval(iv);},1000);})();
+ W.addEventListener('online',function(){if(retried&&cu()){retried=false;setTimeout(demarrage,2000);}});
+ /* l'ancienne pastille permanente « Synchronisation… n en attente » est masquée (elle revenait en boucle) */
+ setInterval(function(){var b=$('pgnep-offline-badge');if(!b)return;if(/^🔄/.test(b.textContent))b.style.setProperty('display','none','important');else b.style.removeProperty('display');},1000);
+
+ /* ───── rappel de mise à jour : quelques secondes, puis disparaît ───── */
+ new MutationObserver(function(){
+  var b=$('pgnep-upd');if(!b||b.__pgsd)return;b.__pgsd=1;
+  var ver=b.getAttribute('data-version')||'';
+  var s=$('pgnep-upd-s');if(s)s.remove();             /* supprime le compte à rebours qui rechargeait seul la page */
+  var t=b.querySelector('.u-t');if(t)t.innerHTML='🔄 <b>Nouvelle version disponible'+(ver?' ('+ver+')':'')+'.</b><br><span>Vous pouvez continuer à travailler.</span>';
+  var later=b.querySelector('.u-later'),go=b.querySelector('.u-go');
+  if(later){later.textContent='Annuler';}
+  if(go){var pl=document.createElement('button');pl.className='u-later';pl.textContent='Plus tard';pl.onclick=function(){log('mise à jour reportée '+ver);b.remove();};go.parentNode.insertBefore(pl,later||null);}
+  setTimeout(function(){if(b.parentNode&&!W.__pgnepReloading){log('annonce mise à jour masquée '+ver);b.remove();}},12000);
+ }).observe(document.body,{childList:true});
+
+ /* ───── tombeaux durables (écoles, notes, corbeille) ───── */
+ var COLS=['ecoles','notes','corbeille'],LSK='pgnep_tomb_perm',TB={};
+ try{TB=JSON.parse(localStorage.getItem(LSK)||'{}')||{};}catch(e){TB={};}
+ function persist(){try{localStorage.setItem(LSK,JSON.stringify(TB));}catch(e){}}
+ function isC(c){return COLS.indexOf(c)>=0;}
+ function ts(r){if(!r)return 0;var k=['updated_at','updatedAt','modifie_le','date_modif','maj','horodatage','created_at'];for(var i=0;i<k.length;i++){if(r[k[i]]){var x=Date.parse(r[k[i]]);if(!isNaN(x))return x;}}return 0;}
+ function fbOK(){return !!(W._firebaseReady&&W._fb);}
+ function cloudSet(c,i,t){try{if(fbOK()&&W._fb.set){var p=W._fb.set('tombeaux',c+'__'+i,{id:c+'__'+i,col:c,rid:String(i),t:t});if(p&&p.catch)p.catch(function(){});}}catch(e){}}
+ function addT(c,i){if(!isC(c)||i==null)return;var k=String(i);TB[c]=TB[c]||{};if(!TB[c][k]){var t=Date.now();TB[c][k]={t:t};persist();log('tombeau '+c+'/'+k);cloudSet(c,k,t);}}
+ function purge(){
+  var d=D();if(!d)return;
+  COLS.forEach(function(c){var T=TB[c];if(!T||!Array.isArray(d[c]))return;var n=d[c].length;
+   d[c]=d[c].filter(function(x){return !(x&&T[String(x.id)]&&ts(x)<=T[String(x.id)].t);});
+   if(d[c].length!==n){log('purge '+c+' : '+(n-d[c].length)+' fiche(s) supprimée(s) revenue(s)');try{ev('save')(c);}catch(e){}}});
+ }
+ function filt(c,arr){if(!isC(c)||!Array.isArray(arr)||!TB[c])return arr;var T=TB[c];return arr.filter(function(x){return !(x&&T[String(x.id)]&&ts(x)<=T[String(x.id)].t);});}
+ function wrapFn(name,make){var fb=W._fb,cur=fb[name];if(typeof cur!=='function')return;cur=make(cur);Object.defineProperty(fb,name,{configurable:true,enumerable:true,get:function(){return cur;},set:function(v){cur=(typeof v==='function')?make(v):v;}});}
+ function hook(){
+  var fb=W._fb;if(!fb||fb.__pgtp)return;
+  try{
+   wrapFn('del',function(o){return function(c,i){addT(c,i);return o.apply(this,arguments);};});
+   wrapFn('set',function(o){return function(c,i,r){
+     if(isC(c)&&TB[c]&&TB[c][String(i)]){var t=TB[c][String(i)].t,x=ts(r);
+       if(x>t||(x===0&&c==='notes')){delete TB[c][String(i)];persist();}      /* modification réelle plus récente : la fiche revit */
+       else{log('écriture bloquée (supprimée) '+c+'/'+i);return Promise.resolve();}}
+     return o.apply(this,arguments);};});
+   wrapFn('listen',function(o){return function(c,cb){return o.call(this,c,isC(c)?function(d){return cb(filt(c,d));}:cb);};});
+   wrapFn('getAll',function(o){return function(c){var p=o.apply(this,arguments);return(isC(c)&&p&&p.then)?p.then(function(d){return filt(c,d);}):p;};});
+   fb.__pgtp=1;
+  }catch(e){}
+ }
+ var lastPull=0;
+ function pull(){
+  if(!fbOK()||Date.now()-lastPull<300000||!W._fb.getAll)return;lastPull=Date.now();
+  try{Promise.resolve(W._fb.getAll('tombeaux')).then(function(l){var n=0;(l||[]).forEach(function(x){var c=x&&x.col,i=x&&x.rid;if(!isC(c)||i==null)return;TB[c]=TB[c]||{};if(!TB[c][i]||TB[c][i].t<x.t){TB[c][i]={t:x.t};n++;}});if(n){persist();log('tombeaux reçus : '+n);}purge();},function(){});}catch(e){}
+ }
+ setInterval(function(){hook();purge();pull();},4000);
+ W.PGSD={log:function(){try{return JSON.parse(localStorage.getItem('pgnep_sync_log')||'[]');}catch(e){return [];}},tombs:function(){return TB;},demarrage:demarrage,addT:addT,purge:purge};
 })();
 </script>
 </body>

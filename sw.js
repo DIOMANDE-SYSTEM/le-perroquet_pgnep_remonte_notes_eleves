@@ -5,6 +5,23 @@ var VERSION = 'pgnep-v3.1-offline-1';
 var CACHE = VERSION;
 var CORE = ['./', 'index.html', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
+/* ══ AJOUT — bibliothèques externes (Excel, Word, PDF) gardées après un premier chargement en ligne → export possible hors réseau ══ */
+var CACHE_LIB = 'pgnep-libs-1';
+self.addEventListener('fetch', function (e) {
+  var req = e.request;
+  if (req.method !== 'GET') return;
+  var url = new URL(req.url);
+  if (!/^(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com)$/.test(url.hostname)) return;
+  if (!/\.js(\?|$)/.test(url.pathname)) return;
+  e.stopImmediatePropagation();
+  e.respondWith(caches.open(CACHE_LIB).then(function (c) {
+    return c.match(req.url).then(function (m) {
+      if (m) return m;
+      return fetch(req).then(function (r) { if (r && (r.ok || r.type === 'opaque')) c.put(req.url, r.clone()); return r; });
+    });
+  }));
+});
+
 /* ══ AJOUT — mises à jour fiables (placé avant les écouteurs existants : il répond le premier) ══ */
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('fetch', function (e) {
@@ -45,7 +62,7 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (ks) {
-    return Promise.all(ks.filter(function (k) { return k.indexOf('pgnep-') === 0 && k !== CACHE; }).map(function (k) { return caches.delete(k); }));
+    return Promise.all(ks.filter(function (k) { return k.indexOf('pgnep-') === 0 && k !== CACHE && k !== CACHE_LIB; }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 
