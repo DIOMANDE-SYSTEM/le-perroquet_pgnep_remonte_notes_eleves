@@ -45,7 +45,7 @@ self.addEventListener('fetch', function (e) {
   e.respondWith(new Promise(function (res) {
     var fini = false;
     var finir = function (r) { if (!fini) { fini = true; res(r); } };
-    var t = setTimeout(function () { caches.match('index.html').then(function (m) { if (m) finir(m); }); }, 8000);
+    var t = setTimeout(function () { caches.match('index.html').then(function (m) { if (m) finir(m); }); }, 3000);
     fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (r) {
       clearTimeout(t);
       if (r && r.ok && /(\/|index\.html)$/.test(url.pathname)) { var c = r.clone(); caches.open(CACHE).then(function (ca) { ca.put('index.html', c); }); }
