@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.11.09">
+<meta name="pgnep-build" content="2026.12.11.11">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -37329,6 +37329,253 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
  }
  setInterval(function(){hook();purge();pull();},4000);
  W.PGSD={log:function(){try{return JSON.parse(localStorage.getItem('pgnep_sync_log')||'[]');}catch(e){return [];}},tombs:function(){return TB;},demarrage:demarrage,addT:addT,purge:purge};
+})();
+</script>
+<script id="pgnep-tri-filtres">
+/* PGNEP — Tri alphabétique / par rang, recherche par nom, sélection, exports Excel & Word et effacement par sélection
+   pour « PV DES COMPOS » (relevés, DFA) et « Gestion CM2 · Relevé de notes ». Module additif : il n'agit que sur l'affichage.
+   Les cases de sélection et la barre d'outils (classe pg-noprint) n'apparaissent ni à l'impression ni dans les PDF / exports. */
+(function(){
+ if(window.PGTRI)return;
+ var W=window,$=function(i){return document.getElementById(i);};
+ function norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim();}
+ function txt(c){var i=c.querySelector&&c.querySelector('input:not([type=checkbox]),select');return i?String(i.value||'').trim():String(c.textContent||'').replace(/\s+/g,' ').trim();}
+ function notif(m,t){try{showNotif(m,t||'info');}catch(e){}}
+ var ST={pv:{sort:'orig',q:''},cm2:{sort:'orig',q:''}};
+ (function(){if($('pgtri-css'))return;var s=document.createElement('style');s.id='pgtri-css';
+  s.textContent='@media print{.pg-noprint{display:none!important}}.pgtri-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0;padding:8px;background:#F1F5F9;border:1px solid #E2E8F0;border-radius:10px}.pgtri-bar select,.pgtri-bar input[type=search]{padding:7px 9px;border:1px solid #CBD5E1;border-radius:8px;font:13px system-ui,Arial;max-width:100%}.pgtri-bar button{padding:7px 11px;border:0;border-radius:8px;font:700 12px system-ui,Arial;cursor:pointer;background:#E2E8F0}.pgtri-bar button.p{background:#006B3F;color:#fff}.pgtri-bar button.d{background:#DC2626;color:#fff}.pgtri-bar .n{font-size:12px;color:#475569}.pgtri-ck{width:18px;height:18px}';
+  document.head.appendChild(s);})();
+
+ /* ───── repérage des lignes ───── */
+ function rowsOf(t){return Array.prototype.slice.call(t.querySelectorAll('tr'));}
+ function isHead(tr){var c=tr.children;if(!c.length)return false;for(var i=0;i<c.length;i++)if(c[i].tagName!=='TH')return false;return /(^| )nom( |$)/i.test(Array.prototype.map.call(c,function(x){return norm(x.textContent);}).join(' '))||Array.prototype.some.call(c,function(x){return norm(x.textContent)==='nom';});}
+ function isData(tr){var c=tr.children;if(!c.length||tr.parentNode.tagName==='THEAD')return false;for(var i=0;i<c.length;i++)if(c[i].tagName!=='TD')return false;return true;}
+ function colIdx(head,re){for(var i=0;i<head.children.length;i++){if(re.test(norm(head.children[i].textContent)))return i;}return -1;}
+ function rkNum(s){var m=String(s||'').match(/^(\d+)/);return m?parseInt(m[1],10):99999;}
+
+ function decorate(t,kind){
+  if(t.__pgtri)return;
+  var hs=rowsOf(t).filter(isHead);if(!hs.length)return;var head=hs[hs.length-1];
+  t.__pgtri=1;
+  var data=rowsOf(t).filter(isData);
+  /* colonne de cases à cocher (masquée à l'impression) */
+  hs.forEach(function(h,k){var th=document.createElement('th');th.className='pg-noprint';if(k===hs.length-1){th.innerHTML='<input type="checkbox" class="pgtri-ck" title="Tout cocher / décocher">';th.firstChild.onchange=function(){var on=this.checked;data.forEach(function(r){if(r.style.display!=='none'){var c=r.querySelector('.pgtri-ck');if(c)c.checked=on;}});count();};}
+    h.insertBefore(th,h.firstChild);});
+  rowsOf(t).forEach(function(r){if(hs.indexOf(r)>=0)return;var c=document.createElement(isData(r)||r.children[0]&&r.children[0].tagName==='TD'?'td':'th');c.className='pg-noprint';if(isData(r)){c.innerHTML='<input type="checkbox" class="pgtri-ck">';c.firstChild.onchange=count;}r.insertBefore(c,r.firstChild);});
+  /* colonne « Rang » dans le relevé CM2 (écran seulement) */
+  var rkCol=colIdx(head,/^rang/);
+  if(kind==='cm2'&&rkCol<0){var th=document.createElement('th');th.className='pg-noprint';th.textContent='Rang';head.appendChild(th);data.forEach(function(r){var c=document.createElement('td');c.className='pg-noprint pgtri-rk';r.appendChild(c);});}
+  var anchor=null;(function(){var all=rowsOf(t),last=data[data.length-1];var i=all.indexOf(last);anchor=i>=0&&all[i+1]?all[i+1]:null;})();
+  var bar=document.createElement('div');bar.className='pgtri-bar pg-noprint';bar.setAttribute('data-pgtri',kind);
+  bar.innerHTML='<select class="pgtri-sort" title="Ordre d\'affichage"><option value="orig">Ordre initial</option><option value="az">Nom : A → Z</option><option value="za">Nom : Z → A</option><option value="r1">Rang : 1er → dernier</option><option value="r9">Rang : dernier → 1er</option></select>'+
+   '<input type="search" class="pgtri-q" placeholder="🔎 Filtrer par nom ou prénom">'+
+   '<button class="pgtri-all">☑ Tout cocher</button><button class="pgtri-none">☐ Décocher</button><span class="n"></span>'+
+   '<button class="p pgtri-xls">⬇️ Excel</button><button class="p pgtri-doc">📝 Word</button>'+(kind==='cm2'?'<button class="d pgtri-del">🗑️ Effacer les notes cochées</button>':'');
+  var host=kind==='cm2'?(t.closest('.og-card')||t):($('pv-prev')?$('pv-prev').parentNode:t);
+  host.parentNode.insertBefore(bar,host);
+  var S=ST[kind];bar.querySelector('.pgtri-sort').value=S.sort;bar.querySelector('.pgtri-q').value=S.q;
+
+  function nameOf(r){var ni=colIdx(head,/^nom$/),pi=colIdx(head,/^pr.?noms?$/);return norm((r.children[ni]?txt(r.children[ni]):'')+' '+(r.children[pi]?txt(r.children[pi]):''));}
+  function moyOf(r){var mi=colIdx(head,/^moy/);var c=r.children[mi];var v=c?parseFloat(String(txt(c)).replace(',','.')):NaN;return isNaN(v)?-1:v;}
+  function rankOf(r){var ri=colIdx(head,/^rang/);if(ri>=0&&r.children[ri]&&!r.children[ri].classList.contains('pgtri-rk'))return rkNum(txt(r.children[ri]));return null;}
+  function ranks(){ /* CM2 : rang calculé sur la moyenne, comme les ex æquo du PV */
+    var arr=data.map(function(r){return moyOf(r);});
+    data.forEach(function(r,i){var c=r.querySelector('.pgtri-rk');if(!c)return;var v=arr[i];if(!(v>0)){c.textContent='';r.__rk=99999;return;}var rk=1,eq=0;arr.forEach(function(w,j){if(w>v)rk++;else if(w===v&&j!==i)eq++;});r.__rk=rk;c.textContent=rk+(eq?'ex':(rk===1?'er':'è'));});
+  }
+  function apply(){
+   S.sort=bar.querySelector('.pgtri-sort').value;S.q=bar.querySelector('.pgtri-q').value;
+   if(kind==='cm2')ranks();
+   var arr=data.slice();
+   if(!t.__orig)t.__orig=data.slice();
+   if(S.sort==='orig')arr=t.__orig.slice();
+   else if(S.sort==='az'||S.sort==='za'){arr.sort(function(a,b){var x=nameOf(a).localeCompare(nameOf(b),'fr');return S.sort==='az'?x:-x;});}
+   else{arr.sort(function(a,b){var x=(rankOf(a)!=null?rankOf(a):a.__rk),y=(rankOf(b)!=null?rankOf(b):b.__rk);if(x==null)x=99999;if(y==null)y=99999;if(x===99999&&y===99999)return 0;if(x===99999)return 1;if(y===99999)return -1;return S.sort==='r1'?x-y:y-x;});}
+   var par=data[0]?data[0].parentNode:t;
+   arr.forEach(function(r){par.insertBefore(r,anchor&&anchor.parentNode===par?anchor:null);});
+   var q=norm(S.q);data.forEach(function(r){r.style.display=(!q||nameOf(r).indexOf(q)>=0)?'':'none';});
+   count();
+  }
+  function count(){var vis=data.filter(function(r){return r.style.display!=='none';}),sel=vis.filter(function(r){var c=r.querySelector('.pgtri-ck');return c&&c.checked;});bar.querySelector('.n').textContent=sel.length?sel.length+' coché(s) sur '+vis.length:vis.length+' affiché(s)';}
+  function chosen(){var vis=data.filter(function(r){return r.style.display!=='none';}),sel=vis.filter(function(r){var c=r.querySelector('.pgtri-ck');return c&&c.checked;});return sel.length?sel:vis;}
+  bar.querySelector('.pgtri-sort').onchange=apply;
+  bar.querySelector('.pgtri-q').oninput=apply;
+  bar.querySelector('.pgtri-all').onclick=function(){data.forEach(function(r){if(r.style.display!=='none'){r.querySelector('.pgtri-ck').checked=true;}});count();};
+  bar.querySelector('.pgtri-none').onclick=function(){data.forEach(function(r){r.querySelector('.pgtri-ck').checked=false;});var m=head.querySelector('.pgtri-ck');if(m)m.checked=false;count();};
+  /* exports : colonnes de la table sans la case à cocher ni le rang d'écran */
+  function matrix(){
+   var cols=[];Array.prototype.forEach.call(head.children,function(c,i){if(c.classList.contains('pg-noprint')&&!/rang/i.test(c.textContent))return;cols.push(i);});
+   var H=cols.map(function(i){return String(head.children[i].textContent).replace(/\s+/g,' ').trim();});
+   var R=chosen().map(function(r){return cols.map(function(i){var v=r.children[i]?txt(r.children[i]):'';return v;});});
+   return {H:H,R:R};
+  }
+  function titre(){var h=document.querySelector('.page.active h3,.page.active h2,.page.active .page-title');return (h?h.textContent:'Releve').replace(/\s+/g,' ').trim();}
+  function fname(){return norm(titre()).replace(/[^a-z0-9]+/g,'-').slice(0,50)||'releve';}
+  function dl(b,n){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=n;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},4000);}
+  bar.querySelector('.pgtri-xls').onclick=function(){
+   var m=matrix(),rows=[m.H].concat(m.R.map(function(r){return r.map(function(v){var x=String(v).replace(',','.');return (/^-?\d+(\.\d+)?$/.test(x)&&!/^0\d/.test(x))?parseFloat(x):v;});}));
+   if(!W.PGPV||!W.PGPV.xlsx){notif('Export indisponible','error');return;}
+   dl(W.PGPV.xlsx(rows,'Releve'),fname()+'.xlsx');
+  };
+  bar.querySelector('.pgtri-doc').onclick=function(){
+   var m=matrix(),esc=function(s){return String(s).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});};
+   var html='<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><title>'+esc(titre())+'</title><style>@page{size:29.7cm 21cm;mso-page-orientation:landscape;margin:1.2cm}body{font-family:Arial;font-size:10pt}table{border-collapse:collapse;width:100%}td,th{border:1px solid #000;padding:2px 4px;text-align:center;font-size:9pt}th{background:#e5e7eb}</style></head><body><h3 style="text-align:center">'+esc(titre())+'</h3><table><tr>'+m.H.map(function(h){return '<th>'+esc(h)+'</th>';}).join('')+'</tr>'+m.R.map(function(r){return '<tr>'+r.map(function(v){return '<td>'+esc(v)+'</td>';}).join('')+'</tr>';}).join('')+'</table></body></html>';
+   dl(new Blob(['﻿'+html],{type:'application/msword'}),fname()+'.doc');
+  };
+  if(kind==='cm2'){
+   bar.querySelector('.pgtri-del').onclick=function(){
+    var rows=data.filter(function(r){var c=r.querySelector('.pgtri-ck');return c&&c.checked&&r.style.display!=='none';});
+    if(!rows.length){notif('Cochez d’abord les élèves concernés','info');return;}
+    var ins=[];rows.forEach(function(r){Array.prototype.forEach.call(r.querySelectorAll('input.cm-n'),function(i){if(!i.disabled&&i.value!=='')ins.push(i);});});
+    if(!ins.length){notif('Aucune note à effacer pour ces élèves','info');return;}
+    if(!confirm('Effacer les notes de cette composition pour '+rows.length+' élève(s) coché(s) ? Une copie de sécurité est conservée sur cet appareil.'))return;
+    try{var k='pgnep_cm2_notes_effacees',a=JSON.parse(localStorage.getItem(k)||'[]');a.push({le:new Date().toISOString(),notes:ins.map(function(i){return {id:i.getAttribute('data-id'),k:i.getAttribute('data-k'),n:i.getAttribute('data-n'),v:i.value};})});localStorage.setItem(k,JSON.stringify(a.slice(-10)));}catch(e){}
+    ins.forEach(function(i){i.value='';['input','change'].forEach(function(e){i.dispatchEvent(new Event(e,{bubbles:true}));});});
+    setTimeout(function(){ranks();count();},900);
+    notif('🗑️ Notes effacées pour '+rows.length+' élève(s)','success');
+   };
+   t.addEventListener('input',function(){clearTimeout(t.__rt);t.__rt=setTimeout(function(){ranks();if(S.sort==='r1'||S.sort==='r9')apply();},500);});
+  }
+  apply();
+ }
+ function scan(){
+  try{
+   Array.prototype.forEach.call(document.querySelectorAll('#pv-prev table.pvt'),function(t){decorate(t,'pv');});
+   Array.prototype.forEach.call(document.querySelectorAll('table.cm-rel'),function(t){decorate(t,'cm2');});
+  }catch(e){console.warn('[PGTRI]',e);}
+ }
+ setInterval(scan,700);setTimeout(scan,300);
+
+ /* impression / PDF / partage du PV : ordre, filtre et sélection respectés ; cases et barre exclues */
+ document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('[data-pv=print],[data-pv=share]');if(!b)return;
+  var pv=$('pv-prev');if(!pv||!pv.querySelector('.pgtri-ck'))return;
+  var cl=pv.cloneNode(true);
+  Array.prototype.forEach.call(cl.querySelectorAll('.pg-noprint'),function(x){x.remove();});
+  var tb=cl.querySelector('table.pvt');
+  if(tb){var rows=Array.prototype.slice.call(pv.querySelectorAll('table.pvt tr')),crow=Array.prototype.slice.call(tb.querySelectorAll('tr'));
+   var chk=rows.filter(function(r){var c=r.querySelector('.pgtri-ck');return c&&c.checked&&r.children[0]&&r.children[0].querySelector('input')&&!r.querySelector('th');}).length;
+   rows.forEach(function(r,i){if(!r.querySelector('td')||r.querySelector('th'))return;var c=r.querySelector('.pgtri-ck'),hide=r.style.display==='none'||(chk&&c&&!c.checked);if(hide&&crow[i])crow[i].remove();});}
+  e.preventDefault();e.stopImmediatePropagation();
+  var nm=(W.PGPV&&W.PGPV.state?('PV-'+W.PGPV.state.vue+'-'+W.PGPV.state.classe):'document'),html=cl.innerHTML;
+  if(b.getAttribute('data-pv')==='print')W.PGSHARE.print(html,nm);else W.PGSHARE.fromHtml(html,nm);
+ },true);
+ W.PGTRI={scan:scan,state:ST};
+})();
+</script>
+<script id="pgnep-partage-pdf">
+/* PGNEP — Partage du PDF par WhatsApp / e-mail sur TOUS les documents imprimables de tous les menus (module additif).
+   Le fichier PDF lui-même est partagé (un lien Internet public n'existe pas : les données scolaires restent sur l'appareil).
+   Hors connexion : la fenêtre d'impression propose « Enregistrer au format PDF ». */
+(function(){
+ if(window.PGSHARE2)return;
+ var W=window,$=function(i){return document.getElementById(i);};
+ function notif(m,t){try{showNotif(m,t||'info');}catch(e){}}
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ var LIB='https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js';
+ function loadLib(){return new Promise(function(ok,ko){if(W.html2pdf)return ok();var s=document.createElement('script');s.src=LIB;s.onload=ok;s.onerror=function(){ko(new Error('lib'));};document.head.appendChild(s);});}
+
+ /* html (document complet ou fragment) → Blob PDF ; l'orientation est choisie selon la largeur du contenu */
+ function pdfBlob(html,opt){
+  opt=opt||{};
+  return loadLib().then(function(){
+   var fr=document.createElement('iframe');fr.style.cssText='position:fixed;left:-4000px;top:0;width:'+(opt.land===false?'794':'1120')+'px;height:900px;border:0';document.body.appendChild(fr);
+   var d=fr.contentDocument;d.open();d.write(/<html[\s>]/i.test(html)?html:'<!doctype html><html><head><meta charset="utf-8"></head><body>'+html+'</body></html>');d.close();
+   return new Promise(function(r){setTimeout(r,600);}).then(function(){
+    var wide=opt.land!==false&&(opt.land===true||d.body.scrollWidth>820);
+    return W.html2pdf().set({margin:6,filename:'document.pdf',image:{type:'jpeg',quality:0.95},html2canvas:{scale:2,useCORS:true,windowWidth:wide?1120:794},jsPDF:{unit:'mm',format:'a4',orientation:wide?'landscape':'portrait'},pagebreak:{mode:['css','legacy']}}).from(d.body).outputPdf('blob');
+   }).then(function(b){fr.remove();return b;},function(e){fr.remove();throw e;});
+  });
+ }
+
+ /* fenêtre de partage : chaque bouton est un NOUVEAU geste de l'utilisateur (requis par Android / iOS) */
+ function dlBlob(b,n){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=n;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},5000);}
+ function boite(blob,nom){
+  var old=$('pgsh2');if(old)old.remove();
+  var file=null;try{file=new File([blob],nom+'.pdf',{type:'application/pdf'});}catch(e){}
+  var can=!!(file&&navigator.canShare&&navigator.canShare({files:[file]})&&navigator.share);
+  var o=document.createElement('div');o.id='pgsh2';o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2147483600;display:flex;align-items:center;justify-content:center;padding:14px;font-family:system-ui,Arial,sans-serif';
+  var txt=encodeURIComponent(nom+' — document PERROQUET PGNEP (PDF en pièce jointe)');
+  var bs='display:block;width:100%;padding:12px;margin:7px 0;border:0;border-radius:10px;font:700 14px system-ui,Arial;color:#fff;cursor:pointer;text-align:center;text-decoration:none;box-sizing:border-box';
+  o.innerHTML='<div style="background:#fff;border-radius:14px;padding:18px;max-width:360px;width:100%"><b style="font-size:15px">📄 PDF prêt : '+esc(nom)+'</b><p style="font-size:12px;color:#475569;margin:6px 0 8px">'+(can?'Choisissez l’application : le PDF sera joint automatiquement.':'Le PDF sera téléchargé ; joignez-le ensuite dans WhatsApp ou le courriel.')+'</p>'+
+   '<button id="pgsh-wa" style="'+bs+';background:#25D366">💬 Partager par WhatsApp</button><button id="pgsh-ml" style="'+bs+';background:#2563EB">✉️ Envoyer par e-mail</button>'+
+   (can?'<button id="pgsh-any" style="'+bs+';background:#475569">📤 Autres applications…</button>':'')+
+   '<button id="pgsh-dl" style="'+bs+';background:#006B3F">⬇️ Télécharger le PDF</button><button id="pgsh-x" style="'+bs+';background:#E2E8F0;color:#0F172A">Fermer</button></div>';
+  document.body.appendChild(o);
+  function share(){return navigator.share({files:[file],title:nom,text:nom}).catch(function(e){if(e&&e.name==='AbortError')return;dlBlob(blob,nom+'.pdf');});}
+  o.querySelector('#pgsh-wa').onclick=function(){if(can)share();else{dlBlob(blob,nom+'.pdf');setTimeout(function(){W.open('https://wa.me/?text='+txt,'_blank');},400);}};
+  o.querySelector('#pgsh-ml').onclick=function(){if(can)share();else{dlBlob(blob,nom+'.pdf');setTimeout(function(){location.href='mailto:?subject='+encodeURIComponent(nom)+'&body='+txt;},400);}};
+  if(can)o.querySelector('#pgsh-any').onclick=share;
+  o.querySelector('#pgsh-dl').onclick=function(){dlBlob(blob,nom+'.pdf');};
+  o.querySelector('#pgsh-x').onclick=function(){o.remove();};
+  o.addEventListener('click',function(e){if(e.target===o)o.remove();});
+ }
+ function nomSur(s){return String(s||'document').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,50)||'document';}
+ function partager(html,nom,opt){
+  nom=nomSur(nom);notif('Préparation du PDF…','info');
+  return (PGSHARE2.pdfBlob||pdfBlob)(html,opt).then(function(b){boite(b,nom);},function(){
+   notif('PDF indisponible hors connexion : dans la fenêtre d’impression, choisissez « Enregistrer au format PDF », puis partagez le fichier.','info');
+   var w=W.open('','_blank');if(w){w.document.write(/<html[\s>]/i.test(html)?html:'<!doctype html><html><head><meta charset="utf-8"><title>'+esc(nom)+'</title></head><body>'+html+'</body></html>');w.document.close();}
+  });
+ }
+ var PGSHARE2=W.PGSHARE2={partager:partager,pdfBlob:null,boite:boite};
+ /* tous les boutons « PDF / Partager » déjà présents passent par la nouvelle fenêtre de partage */
+ if(W.PGSHARE)W.PGSHARE.fromHtml=function(html,nom){return partager(html,nom);};
+
+ /* ───── fenêtres d'impression de toute l'application : bouton « PDF / Partager » ───── */
+ function docDe(w){
+  var d=w.document,cl=d.documentElement.cloneNode(true);
+  Array.prototype.forEach.call(cl.querySelectorAll('#pgp-bar,#pgp-css,.pgp-bar,#pgsh-bar,script,.pg-noprint'),function(x){x.remove();});
+  return '<!doctype html>'+cl.outerHTML;
+ }
+ function inject(w){
+  var tries=0,iv=setInterval(function(){
+   tries++;
+   try{
+    var d=w.document;if(!d||!d.body){if(tries>40)clearInterval(iv);return;}
+    if(d.getElementById('pgsh-btn')){clearInterval(iv);return;}
+    if((d.body.textContent||'').length<120){if(tries>40)clearInterval(iv);return;}
+    var bar=d.getElementById('pgp-bar'),b=d.createElement('button');
+    b.id='pgsh-btn';b.type='button';b.textContent='📤 PDF / WhatsApp / e-mail';
+    b.style.cssText='margin-left:8px;padding:6px 12px;border:0;border-radius:8px;background:#16A34A;color:#fff;font:700 12px Arial;cursor:pointer';
+    b.onclick=function(){var t=(d.title||'document');W.PGSHARE2.partager(docDe(w),t);};
+    if(bar){bar.appendChild(b);}
+    else{var s=d.createElement('div');s.id='pgsh-bar';s.className='pg-noprint';s.style.cssText='position:fixed;top:8px;right:8px;z-index:2147483000;display:flex;gap:6px';var st=d.createElement('style');st.textContent='@media print{#pgsh-bar{display:none!important}}';s.appendChild(st);b.style.marginLeft='0';s.appendChild(b);var p=d.createElement('button');p.type='button';p.textContent='🖨️ Imprimer';p.style.cssText=b.style.cssText.replace('#16A34A','#055a2b');p.onclick=function(){w.print();};s.insertBefore(p,b);d.body.appendChild(s);}
+    clearInterval(iv);
+   }catch(e){clearInterval(iv);}
+   if(tries>40)clearInterval(iv);
+  },300);
+ }
+ (function(){
+  var prev=W.open;if(prev.__pgsh2)return;
+  var n=function(){var w=prev.apply(this,arguments);try{var u=arguments[0];if(w&&(!u||/^(about:blank|blob:|data:)?$/.test(String(u))||String(u).indexOf(location.origin)===0))inject(w);}catch(e){}return w;};
+  n.__pgsh2=1;W.open=n;
+ })();
+
+ /* ───── impression de la page courante (window.print) : proposition de partage du contenu affiché ───── */
+ (function(){
+  var op=W.print;if(!op||op.__pgsh2)return;
+  var np=function(){var r=op.apply(this,arguments);try{setTimeout(offre,600);}catch(e){}return r;};
+  np.__pgsh2=1;W.print=np;
+  function offre(){
+   var pg=document.querySelector('.page.active');if(!pg||$('pgsh-offer'))return;
+   var b=document.createElement('div');b.id='pgsh-offer';b.className='pg-noprint';b.style.cssText='position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:100003;background:#0F172A;color:#fff;border-radius:12px;padding:10px 14px;font:600 13px system-ui,Arial;display:flex;gap:8px;align-items:center;box-shadow:0 10px 30px rgba(0,0,0,.35)';
+   b.innerHTML='<span>📤 Partager ce document en PDF ?</span><button style="border:0;border-radius:8px;padding:7px 12px;background:#25D366;color:#fff;font-weight:700;cursor:pointer">WhatsApp / e-mail</button><button style="border:0;border-radius:8px;padding:7px 10px;background:rgba(255,255,255,.2);color:#fff;cursor:pointer">✕</button>';
+   document.body.appendChild(b);var t=setTimeout(function(){b.remove();},12000);
+   b.children[2].onclick=function(){clearTimeout(t);b.remove();};
+   b.children[1].onclick=function(){clearTimeout(t);b.remove();
+    var cl=pg.cloneNode(true);Array.prototype.forEach.call(cl.querySelectorAll('.pg-noprint,button,.btn,script,input[type=file],select'),function(x){x.remove();});
+    var css=Array.prototype.map.call(document.querySelectorAll('style'),function(s){return s.outerHTML;}).join('');
+    var h=(document.title||'document');
+    partager('<!doctype html><html><head><meta charset="utf-8">'+css+'</head><body style="background:#fff">'+cl.outerHTML+'</body></html>',(document.querySelector('.topbar-title,#topbar-title')||{}).textContent||h,{land:false});};
+  }
+ })();
+
+ /* ───── PV : le bouton « PDF / Partager » ouvre la même fenêtre de partage (cases et barre d'outils exclues) ───── */
+ document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('[data-pv=share]');if(!b)return;var pv=$('pv-prev');if(!pv||pv.querySelector('.pgtri-ck'))return;   /* si les cases existent, le module de tri s'en charge */
+  e.preventDefault();e.stopImmediatePropagation();var cl=pv.cloneNode(true);Array.prototype.forEach.call(cl.querySelectorAll('.pg-noprint'),function(x){x.remove();});
+  partager(cl.innerHTML,'PV-'+((W.PGPV&&W.PGPV.state)?W.PGPV.state.vue+'-'+W.PGPV.state.classe:'document'));
+ },true);
 })();
 </script>
 </body>
