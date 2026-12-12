@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.11.11">
+<meta name="pgnep-build" content="2026.12.11.12">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -37576,6 +37576,63 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
   e.preventDefault();e.stopImmediatePropagation();var cl=pv.cloneNode(true);Array.prototype.forEach.call(cl.querySelectorAll('.pg-noprint'),function(x){x.remove();});
   partager(cl.innerHTML,'PV-'+((W.PGPV&&W.PGPV.state)?W.PGPV.state.vue+'-'+W.PGPV.state.classe:'document'));
  },true);
+})();
+</script>
+<script id="pgnep-import-ecole">
+/* [build 2026.12.11.12] Import élèves : rattachement tolérant à l'école (accents, EPP/E.P.P., n°, mots) + réparation des élèves sans école */
+(function(){
+  if(window.PGIMPE) return;
+  function norm(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\be\.?\s*p\.?\s*p\.?\b/g,' ').replace(/ecole|primaire|publique|groupe|scolaire|\bde\b|\bdu\b|\bla\b|\ble\b|\bd\b/g,' ').replace(/[^a-z0-9]+/g,' ').trim();}
+  function key(s){return norm(s).replace(/\s+/g,'');}
+  function findEcole(val){
+    var v=String(val||'').trim(); if(!v) return null;
+    var list=(DB.ecoles||[]); var k=key(v); if(!k) return null;
+    var i,e;
+    for(i=0;i<list.length;i++){e=list[i]; if(e.id===v||(e.code&&String(e.code).toLowerCase()===v.toLowerCase())) return e;}
+    for(i=0;i<list.length;i++){e=list[i]; if(key(e.nom)===k) return e;}
+    for(i=0;i<list.length;i++){e=list[i]; var ek=key(e.nom); if(ek&&(ek.indexOf(k)>=0||k.indexOf(ek)>=0)) return e;}
+    var toks=norm(v).split(' ').filter(function(t){return t.length>2;});
+    if(toks.length){var c=list.filter(function(e){var n=norm(e.nom);return toks.every(function(t){return n.indexOf(t)>=0;});}); if(c.length===1) return c[0];}
+    return null;
+  }
+  function ownEcoleId(){
+    try{var u=DB.users.find(function(x){return currentUser&&x.login===currentUser.login;})||{};
+      if(u.ecole_val&&typeof resolveEcoleId==='function'){var r=resolveEcoleId(u.ecole_val); if(r) return r;}
+      if(u.structure_val&&(DB.ecoles||[]).some(function(e){return e.id===u.structure_val;})) return u.structure_val;
+      var sc=(typeof getScopeEcoles==='function')?getScopeEcoles():[]; if(sc.length===1) return sc[0].id;
+    }catch(e){} return '';
+  }
+  function prepare(){
+    var n=0,rep=0;
+    try{
+      var own=ownEcoleId();
+      importedEleves.forEach(function(e){
+        var f=findEcole(e.ecole_id);
+        if(f){ if(e.ecole_id!==f.id){e.ecole_id=f.id;n++;} }
+        else if(own){ e.ecole_id=own; n++; }
+      });
+      /* réparer les élèves déjà importés sans école valide, présents dans le fichier */
+      var mats={}; importedEleves.forEach(function(e){ if(e.matricule) mats[e.matricule]=e.ecole_id; });
+      var ids={}; (DB.ecoles||[]).forEach(function(x){ids[x.id]=1;});
+      var ch=false;
+      DB.eleves.forEach(function(x){ if(x.matricule&&mats[x.matricule]&&ids[mats[x.matricule]]&&!ids[x.ecole_id]){x.ecole_id=mats[x.matricule]; rep++; ch=true; if(window._firebaseReady&&window._fb) try{window._fb.set('eleves',x.id,x).catch(function(){});}catch(e){}} });
+      if(ch) save('eleves');
+    }catch(err){console.warn('PGIMPE',err);}
+    return {rattaches:n,repares:rep};
+  }
+  var o=window.saveImport;
+  window.saveImport=function(){
+    var t='eleves'; try{t=getImportType();}catch(e){}
+    var r={rattaches:0,repares:0};
+    if(t!=='notes') r=prepare();
+    var before=DB.eleves.length;
+    var out=o.apply(this,arguments);
+    try{ if(t!=='notes'){ save('eleves'); if(window.PGSYNC&&PGSYNC.flush) setTimeout(function(){try{PGSYNC.flush(false);}catch(e){}},300);
+      if(r.repares) showNotif('🔧 '+r.repares+' élève(s) déjà importés rattachés à leur école','success'); } }catch(e){}
+    return out;
+  };
+  (0,eval)('saveImport=window.saveImport');
+  window.PGIMPE={findEcole:findEcole,prepare:prepare};
 })();
 </script>
 </body>
