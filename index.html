@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.11.12">
+<meta name="pgnep-build" content="2026.12.11.16">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -37633,6 +37633,769 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
   };
   (0,eval)('saveImport=window.saveImport');
   window.PGIMPE={findEcole:findEcole,prepare:prepare};
+})();
+</script>
+<script id="pgnep-donnees-durables">
+/* ═════════════════════════════════════════════════════════════════════
+   [pgnep-donnees-durables] — SUPPRESSIONS ET MODIFICATIONS DURABLES (build 2026.12.11.13)
+   100 % additif. Aucune ligne existante n'est modifiée.
+   1) Suppression = « pierre tombale » écrite dans Supabase (_deleted, deleted_at, deleted_by)
+      au lieu d'une suppression dure non vérifiée : la fiche ne peut plus être réinjectée par
+      un autre appareil (la fusion serveur conserve le drapeau), et la suppression n'est jamais
+      considérée réussie tant que Supabase n'a pas confirmé.
+   2) Lecture (getAll/listen) : les fiches supprimées (serveur OU tombeau local) sont filtrées.
+   3) Écritures vers une fiche supprimée refusées (aucune résurrection par save()).
+   4) Modification par identifiant (et non par numéro de ligne) : élèves, écoles.
+   5) Échec d'écriture : message clair + données conservées + reprise automatique.
+   ═════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGDUR) return;
+var TK='pgnep_tomb_all', RK='pgnep_tomb_rel';
+var COLS=['users','ecoles','eleves','notes','corbeille'];
+var T={}, REL={};
+try{T=JSON.parse(localStorage.getItem(TK)||'{}')||{};}catch(e){T={};}
+try{REL=JSON.parse(localStorage.getItem(RK)||'{}')||{};}catch(e){REL={};}
+function persist(){try{localStorage.setItem(TK,JSON.stringify(T));localStorage.setItem(RK,JSON.stringify(REL));}catch(e){}}
+function me(){try{return (typeof currentUser!=='undefined'&&currentUser)?currentUser:null;}catch(e){return null;}}
+function who(){var u=me();return (u&&u.login)||'inconnu';}
+function notif(m,t){try{if(typeof showNotif==='function')showNotif(m,t||'info');}catch(e){}}
+function K(c,i){return c+'/'+i;}
+function rid(c,x){return x==null?'':String(c==='users'?(x.login!=null?x.login:x.id):x.id);}
+function isTomb(c,i){return !!T[K(c,String(i))];}
+function mark(c,i,ok){c=String(c);i=String(i);var k=K(c,i);if(!T[k])T[k]={t:Date.now(),by:who(),ok:0};if(ok)T[k].ok=1;delete REL[k];persist();}
+function release(c,i){var k=K(c,String(i));if(T[k]){delete T[k];REL[k]=Date.now();persist();}else if(!REL[k]){REL[k]=Date.now();persist();}}
+var lastToast=0;
+function failToast(e,ctx){
+  var code=(e&&(e.code||e.message))||String(e);
+  var now=Date.now();if(now-lastToast<20000)return;lastToast=now;
+  var why=/42501|permission|policy|jwt|auth/i.test(String(code))?'session cloud absente ou droits refusés — déconnectez-vous puis reconnectez-vous (en ligne)':(/fetch|network|timeout|Failed/i.test(String(code))?'connexion indisponible':String(code));
+  notif('⚠️ '+(ctx||'Modification')+' enregistrée sur cet appareil mais PAS encore sur le serveur : '+why+'. Vos données sont conservées, nouvelle tentative automatique.','error');
+}
+
+/* ───── 1) écriture bas niveau Supabase : tombeau + refus de résurrection ───── */
+var wrappedW=false, origW=null, okAgain=false;
+function wrapWrite(){
+  var S=window.PGSB; if(wrappedW||!S||typeof S.write!=='function') return wrappedW;
+  origW=S.write;
+  var w=function(rec){
+    var col=rec&&rec.c, id=String(rec&&(rec.i!==undefined?rec.i:rec.id));
+    if(!rec||COLS.indexOf(col)<0&&rec.op!=='del'&&rec.op!=='set') return origW.apply(this,arguments);
+    if(rec.op==='del') return softDel(col,id);
+    var k=K(col,id);
+    if(T[k]&&!REL[k]){ return Promise.resolve(true); }                /* fiche supprimée : écriture ignorée */
+    var r2=rec;
+    if(KC[col]&&rec.op==='set'&&rec.d&&KEYS[k]){ var d2=Object.assign({},rec.d),chg=false; KEYS[k].forEach(function(key){ if(!(key in d2)&&key.charAt(0)!=='_'&&key!=='id'){ d2[key]=null; chg=true; } }); if(chg) r2=Object.assign({},rec,{d:d2}); }
+    if(REL[k]){ r2=Object.assign({},rec,{d:Object.assign({},r2.d||{},{_deleted:false,restored_at:new Date().toISOString()})}); }
+    return origW.call(this,r2).then(function(v){ if(KC[col]&&rec.d) KEYS[k]=Object.keys(rec.d); if(REL[k]){delete REL[k];persist();} if(okAgain){okAgain=false;} return v; },function(e){ failToast(e,'Modification'); okAgain=true; throw e; });
+  };
+  w.__pgdur=1; S.write=w; wrappedW=true; return true;
+}
+function softDel(col,id){
+  mark(col,id,false);
+  var rec={op:'set',c:col,i:String(id),d:{_deleted:true,deleted_at:new Date().toISOString(),deleted_by:who()}};
+  var base=origW||(window.PGSB&&window.PGSB.write);
+  if(!base) return Promise.reject(new Error('Supabase indisponible'));
+  return base.call(window.PGSB,rec).then(function(v){ mark(col,id,true); return v; },function(e){ failToast(e,'Suppression'); throw e; });
+}
+
+/* ───── 2) lecture : filtrer les fiches supprimées ───── */
+var lastRetry={}, KEYS={};
+var KC={users:1,ecoles:1,eleves:1};
+function filt(col,arr){
+  if(!Array.isArray(arr)) return arr;
+  var out=[],i,x,id,k,retry=[];
+  for(i=0;i<arr.length;i++){
+    x=arr[i]; if(!x){continue;}
+    id=rid(col,x); k=K(col,id);
+    if(x._deleted===true){ if(!T[k]){T[k]={t:Date.now(),by:x.deleted_by||'serveur',ok:1};} else T[k].ok=1; continue; }
+    if(T[k]&&!REL[k]){ if(!T[k].ok) retry.push(id); continue; }
+    if(KC[col]) KEYS[k]=Object.keys(x);
+    out.push(x);
+  }
+  if(retry.length){ var now=Date.now(); retry.forEach(function(id){var k=K(col,id); if(!lastRetry[k]||now-lastRetry[k]>30000){lastRetry[k]=now; softDel(col,id).catch(function(){});}}); }
+  persist();
+  return out;
+}
+var wrappedF=false;
+function wrapFb(){
+  var fb=window._fb; if(wrappedF||!fb||!window.PGSB||!window.PGSB.installed) return wrappedF;
+  var oGet=fb.getAll,oListen=fb.listen,oDel=fb.del,oSet=fb.set;
+  if(typeof oGet==='function') fb.getAll=function(col){ return Promise.resolve(oGet.apply(this,arguments)).then(function(a){return filt(col,a);}); };
+  if(typeof oListen==='function') fb.listen=function(col,cb){
+    return oListen.call(this,col,function(data){ var f=filt(col,data); snap(col,f); try{return cb(f);}finally{ } });
+  };
+  if(typeof oDel==='function') fb.del=function(col,id){
+    if(id==null||id==='') return oDel.apply(this,arguments);
+    mark(col,id,false);
+    if(COLS.indexOf(col)>=0) return oDel.apply(this,arguments);        /* passe par la file durable → PGSB.write → tombeau serveur */
+    return softDel(col,String(id));
+  };
+  fb.__pgdur=1; wrappedF=true; return true;
+}
+
+/* ───── 3) suppressions locales non passées par _fb.del (hors ligne, etc.) ───── */
+var SN={};
+function ids(col){var a=(window.DB&&DB[col])||[],o={},i,id;for(i=0;i<a.length;i++){id=rid(col,a[i]);if(id)o[id]=1;}return o;}
+function snap(col,arr){var o={},i,id;(arr||[]).forEach(function(x){id=rid(col,x);if(id)o[id]=1;});SN[col]=o;}
+function tick(){ try{ if(!window.DB||!me()) return; COLS.forEach(function(c){ SN[c]=ids(c); }); }catch(e){} }
+function detect(col){
+  try{
+    var prev=SN[col]; if(!prev) return;
+    var cur=ids(col),gone=[],k; for(k in prev){ if(!cur[k]) gone.push(k); }
+    if(!gone.length) return;
+    var tot=Object.keys(prev).length;
+    if(tot>=10&&gone.length>=tot*0.5) return;                      /* ambigu (rechargement/vidage) : on ne présume pas */
+    gone.forEach(function(id){ if(!isTomb(col,id)){ mark(col,id,false); if(window._fb&&window._fb.del){ try{ window._fb.del(col,id); }catch(e){} } } });
+    SN[col]=cur;
+  }catch(e){}
+}
+var wc={};
+function once(n){ wc[n]=(wc[n]||0); if(wc[n]>=1) return true; wc[n]++; return false; }
+function wrapSave(){
+  var o=window.save; if(typeof o!=='function'||o.__pgdur||once('save')) return;
+  var w=function(key){ if(COLS.indexOf(key)>=0) detect(key); return o.apply(this,arguments); };
+  w.__pgdur=1; window.save=w; try{(0,eval)('save=window.save');}catch(e){}
+}
+
+/* ───── 4) purge locale des fiches supprimées ───── */
+function purge(){
+  try{
+    if(!window.DB) return; var ch=false;
+    COLS.forEach(function(c){ var a=DB[c]; if(!Array.isArray(a)) return;
+      var f=a.filter(function(x){var k=K(c,rid(c,x));return !(T[k]&&!REL[k]);});
+      if(f.length!==a.length){ DB[c]=f; ch=true; try{localStorage.setItem('pgnep_'+c,JSON.stringify(f));}catch(e){} } });
+    if(ch){ try{ if(typeof refreshUI==='function') refreshUI(); }catch(e){} }
+  }catch(e){}
+}
+function retryAll(){
+  if(navigator.onLine===false||!window.PGSB||!window.PGSB.installed) return;
+  var n=0; Object.keys(T).forEach(function(k){ if(n>=25) return; var t=T[k]; if(t.ok) return; var p=k.indexOf('/'); n++; softDel(k.slice(0,p),k.slice(p+1)).catch(function(){}); });
+  var cut=Date.now()-60*86400000; Object.keys(T).forEach(function(k){ if(T[k].ok&&T[k].t<cut) delete T[k]; }); persist();
+}
+
+/* ───── 5) modification par identifiant ───── */
+function setG(n,f){window[n]=f;try{(0,eval)(n+'=window.'+n);}catch(e){}}
+function wrapEdits(){
+  var eE=window.editEleve; if(typeof eE==='function'&&!eE.__pgdur&&!once('editEleve')){
+    var w=function(idx){ var e=DB.eleves[idx]; var r=eE.apply(this,arguments); window.__pgdurEleveId=e?String(e.id):null; return r; }; w.__pgdur=1; setG('editEleve',w); }
+  var sE=window.saveEleve; if(typeof sE==='function'&&!sE.__pgdur&&!once('saveEleve')){
+    var w2=function(){ try{ var id=window.__pgdurEleveId,ix=(0,eval)('editingEleveIdx'); if(ix!==null&&id){ var j=DB.eleves.findIndex(function(x){return String(x.id)===id;}); if(j>=0&&j!==ix){(0,eval)('editingEleveIdx='+j);} else if(j<0){ notif('⚠️ Cet élève a été supprimé ou déplacé ailleurs : modification annulée','error'); return; } } }catch(e){} return sE.apply(this,arguments); }; w2.__pgdur=1; setG('saveEleve',w2); }
+  var eC=window.editEcoleInst; if(typeof eC==='function'&&!eC.__pgdur&&!once('editEcoleInst')){
+    var w3=function(i){ var ec=(typeof getScopeEcoles==='function')?getScopeEcoles()[i]:null; var r=eC.apply(this,arguments); window.__pgdurEcoleId=ec?String(ec.id):null; return r; }; w3.__pgdur=1; setG('editEcoleInst',w3); }
+  var oA=window.openAddEcole; if(typeof oA==='function'&&!oA.__pgdur&&!once('openAddEcole')){
+    var w4=function(){ var r=oA.apply(this,arguments); try{ var ix=(0,eval)('editingEcoleIdx'); window.__pgdurEcoleId=(ix!==null&&DB.ecoles[ix])?String(DB.ecoles[ix].id):null; }catch(e){} return r; }; w4.__pgdur=1; setG('openAddEcole',w4); }
+  var sC=window.saveEcole; if(typeof sC==='function'&&!sC.__pgdur&&!once('saveEcole')){
+    var w5=function(){ try{ var id=window.__pgdurEcoleId,ix=(0,eval)('editingEcoleIdx');
+        if(ix!==null&&id){ var j=DB.ecoles.findIndex(function(x){return String(x.id)===id;}); if(j>=0&&j!==ix)(0,eval)('editingEcoleIdx='+j); }
+        else if(ix===null){ var c=(document.getElementById('ec-code')||{}).value; if(c&&isTomb('ecoles',c.trim())) release('ecoles',c.trim()); } }catch(e){} return sC.apply(this,arguments); }; w5.__pgdur=1; setG('saveEcole',w5); }
+  var sU=window.saveCompte; if(typeof sU==='function'&&!sU.__pgdur&&!once('saveCompte')){
+    var w6=function(){ try{ var l=((document.getElementById('new-login')||{}).value||'').toLowerCase().trim(); var orig=(document.getElementById('edit-login-orig')||{}).value; if(l&&!orig&&isTomb('users',l)&&!(DB.users||[]).some(function(u){return u.login===l;})) release('users',l); }catch(e){} return sU.apply(this,arguments); }; w6.__pgdur=1; setG('saveCompte',w6); }
+  var rE=window.restaurerEleve; if(typeof rE==='function'&&!rE.__pgdur&&!once('restaurerEleve')){
+    var w7=function(idx){ var c=(DB.corbeille||[])[idx]; var id=c&&c.id; var r=rE.apply(this,arguments); try{ if(id!=null&&(DB.eleves||[]).some(function(x){return String(x.id)===String(id);})) release('eleves',id); }catch(e){} return r; }; w7.__pgdur=1; setG('restaurerEleve',w7); }
+}
+/* ───── 6) connexion : un compte supprimé ne se recrée pas via check_login ───── */
+function wrapRpc(){
+  var S=window.PGSB,c=S&&S.client; if(!c||c.__pgdur||typeof c.rpc!=='function') return; c.__pgdur=1;
+  var o=c.rpc.bind(c);
+  c.rpc=function(n,a){ var p=o(n,a); if(n!=='check_login') return p;
+    return Promise.resolve(p).then(function(r){ try{ var l=a&&String(a.p_login||'').toLowerCase(); if(r&&r.data&&(r.data._deleted===true||(l&&isTomb('users',l)))) return {data:null,error:null}; }catch(e){} return r; }); };
+  c.__pgdur=1;
+}
+
+var tryN=0;
+var iv=setInterval(function(){ tryN++; try{ wrapWrite(); wrapFb(); wrapSave(); wrapEdits(); wrapRpc(); }catch(e){ console.warn('PGDUR',e); } if(tryN>600) clearInterval(iv); },700);
+setInterval(function(){ try{ wrapEdits(); wrapSave(); wrapRpc(); }catch(e){} },3000);
+setInterval(tick,800);
+setInterval(purge,15000); setTimeout(purge,2500);
+setInterval(retryAll,60000); window.addEventListener('online',function(){ setTimeout(retryAll,1500); });
+window.PGDUR={tombs:function(){return JSON.parse(JSON.stringify(T));},mark:mark,release:release,isTomb:isTomb,filt:filt,softDel:softDel,purge:purge,retry:retryAll,
+  etat:function(){var n=Object.keys(T);return{tombeaux:n.length,nonConfirmes:n.filter(function(k){return !T[k].ok;}).length};},version:'4.0'};
+console.log('✅ PGNEP : suppressions et modifications durables actives');
+})();
+</script>
+<script id="pgnep-conservation">
+/* ═════════════════════════════════════════════════════════════════════
+   [pgnep-conservation] — CONSERVATION DES DONNÉES (build 2026.12.11.14) — 100 % additif
+   Cause traitée : à la (re)connexion, le chargement cloud REMPLAÇAIT les listes locales par la
+   réponse du serveur ; toute fiche locale non encore arrivée sur le serveur disparaissait.
+   Désormais :
+   1) FUSION par identifiant à chaque chargement cloud : une fiche locale absente du serveur est
+      CONSERVÉE (sauf si elle a été supprimée volontairement) et renvoyée au serveur ;
+      en cas de modification des deux côtés, la plus récente (_maj) gagne.
+   2) Copie miroir dans IndexedDB (écriture vérifiée) + sauvegarde avant chaque fusion.
+   3) Journal (créations, restaurations, fusions) + contrôle des effectifs avant/après.
+   ═════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGCONS) return;
+var COLS=['users','ecoles','eleves','notes','corbeille'], STAMP={users:1,ecoles:1,eleves:1};
+var JK='pgnep_journal_conserv';
+function me(){try{return (typeof currentUser!=='undefined'&&currentUser)?currentUser:null;}catch(e){return null;}}
+function notif(m,t){try{if(typeof showNotif==='function')showNotif(m,t||'info');}catch(e){}}
+function rid(c,x){return x==null?'':String(c==='users'?(x.login!=null?x.login:x.id):x.id);}
+function jr(act,col,n,extra){try{var a=JSON.parse(localStorage.getItem(JK)||'[]');a.push({t:new Date().toISOString(),u:(me()||{}).login||'',act:act,col:col||'',n:n==null?'':n,x:extra||''});if(a.length>300)a=a.slice(-300);localStorage.setItem(JK,JSON.stringify(a));}catch(e){}}
+
+/* ── IndexedDB : miroir + sauvegardes (écritures vérifiées) ── */
+var DBN='pgnep-conserv';
+function idb(){return new Promise(function(res,rej){if(!window.indexedDB){rej(new Error('IndexedDB indisponible'));return;}var r=indexedDB.open(DBN,1);
+  r.onupgradeneeded=function(){var d=r.result;if(!d.objectStoreNames.contains('mirror'))d.createObjectStore('mirror');if(!d.objectStoreNames.contains('backup'))d.createObjectStore('backup');};
+  r.onsuccess=function(){res(r.result);};r.onerror=function(){rej(r.error);};});}
+function idbPut(store,key,val){return idb().then(function(d){return new Promise(function(res,rej){var t=d.transaction(store,'readwrite');t.objectStore(store).put(val,key);t.oncomplete=function(){res(true);};t.onerror=function(){rej(t.error);};t.onabort=function(){rej(t.error||new Error('transaction annulée'));};});});}
+function idbGet(store,key){return idb().then(function(d){return new Promise(function(res,rej){var q=d.transaction(store,'readonly').objectStore(store).get(key);q.onsuccess=function(){res(q.result);};q.onerror=function(){rej(q.error);};});}).catch(function(){return undefined;});}
+var warned=0;
+function mirror(col){
+  try{ var arr=(window.DB&&DB[col])||[]; if(!Array.isArray(arr)) return;
+    idbPut('mirror',col,{t:Date.now(),n:arr.length,data:arr}).catch(function(e){ if(Date.now()-warned>60000){warned=Date.now();notif('⚠️ Copie de sécurité locale (IndexedDB) impossible : '+((e&&e.message)||e)+'. Les données restent dans le stockage du navigateur et sur le serveur.','error');} jr('erreur-idb',col,'',String(e&&e.message||e)); });
+  }catch(e){}
+}
+var mt={};
+function wrapSave(){
+  var o=window.save; if(typeof o!=='function'||o.__pgcons) return false;
+  var w=function(key){
+    try{ if(STAMP[key]) stamp(key); }catch(e){}
+    var r=o.apply(this,arguments);
+    if(COLS.indexOf(key)>=0){ clearTimeout(mt[key]); mt[key]=setTimeout(function(){mirror(key);},1200); }
+    return r;
+  };
+  w.__pgcons=1; window.save=w; try{(0,eval)('save=window.save');}catch(e){} return true;
+}
+/* horodatage des modifications (pour trancher les conflits) */
+var SIG={};
+function sig(x){try{return JSON.stringify(x,function(k,v){return k==='_maj'?undefined:v;});}catch(e){return '';}}
+function stamp(col){ var a=DB[col]||[],now=new Date().toISOString(); for(var i=0;i<a.length;i++){var x=a[i]; if(!x) continue; var k=col+'/'+rid(col,x),s=sig(x); if(SIG[k]===undefined){SIG[k]=s; continue;} if(SIG[k]!==s){x._maj=now;SIG[k]=s;} } }
+function seedSig(col,arr){ (arr||[]).forEach(function(x){ if(x) SIG[col+'/'+rid(col,x)]=sig(x); }); }
+
+/* ── fusion locale/serveur ── */
+function localSnapshot(col){
+  var out={},add=function(arr){(arr||[]).forEach(function(x){var i=rid(col,x); if(i&&!out[i]) out[i]=x;});};
+  add(DB[col]);
+  try{ add(JSON.parse(localStorage.getItem('pgnep_'+col)||'[]')); }catch(e){}
+  return idbGet('mirror',col).then(function(m){ if(m&&Array.isArray(m.data)) add(m.data); return out; });
+}
+function defaultIds(col){var o={};try{var src={ecoles:DEFAUT_ECOLES,eleves:DEFAUT_ELEVES,users:DEFAUT_USERS,notes:DEFAUT_NOTES}[col]||[];src.forEach(function(x){o[rid(col,x)]=1;});}catch(e){}return o;}
+function deadUsers(){try{return JSON.parse(localStorage.getItem('pgnep_deleted_users')||'[]');}catch(e){return [];}}
+function valid(col,x){ if(!x||typeof x!=='object') return false; if(x._deleted===true) return false; if(col==='users') return !!x.login; return !!x.id; }
+
+var merging=false;
+function wrapLoad(){
+  var o=window._loadFirebaseDB; if(typeof o!=='function'||o.__pgcons) return false;
+  var w=function(){
+    var self=this,args=arguments, snaps={}, before={};
+    COLS.forEach(function(c){before[c]=((window.DB&&DB[c])||[]).length;});
+    return Promise.all(COLS.map(function(c){return localSnapshot(c).then(function(s){snaps[c]=s;});}))
+    .then(function(){
+      /* sauvegarde de sécurité avant fusion (IndexedDB) */
+      var bk={t:Date.now(),u:(me()||{}).login||''}; COLS.forEach(function(c){bk[c]=Object.keys(snaps[c]).map(function(k){return snaps[c][k];});});
+      return idbPut('backup','avant-fusion',bk).catch(function(){});
+    })
+    .then(function(){ return o.apply(self,args); })
+    .then(function(ret){
+      try{ merging=true; var rep={}, up={}, tot=0, T=(window.PGDUR&&PGDUR.tombs)?PGDUR.tombs():{}, dead=deadUsers();
+        COLS.forEach(function(c){
+          var srv=DB[c]; if(!Array.isArray(srv)) return;
+          var map={}; srv.forEach(function(x){var i=rid(c,x); if(i) map[i]=x;});
+          var defs=defaultIds(c), snap=snaps[c], added=[], updated=[];
+          Object.keys(snap).forEach(function(i){
+            var l=snap[i]; if(!valid(c,l)) return;
+            var t=T[c+'/'+i]; if(t) return;                                  /* supprimé volontairement */
+            if(c==='users'&&dead.indexOf(i)>=0) return;
+            var s=map[i];
+            if(!s){ if(defs[i]) return; srv.push(l); map[i]=l; added.push(l); return; }   /* absent du serveur → conservé */
+            if(l._maj&&(!s._maj||String(l._maj)>String(s._maj))){ var m=Object.assign({},s,l); var j=srv.indexOf(s); if(j>=0){srv[j]=m; map[i]=m;} updated.push(m); }
+          });
+          if(added.length||updated.length){ rep[c]={ajoutes:added.length,maj:updated.length}; up[c]=added.concat(updated); tot+=added.length+updated.length; }
+          seedSig(c,DB[c]);
+        });
+        if(tot){
+          COLS.forEach(function(c){ if(up[c]){ try{localStorage.setItem('pgnep_'+c,JSON.stringify(DB[c]));}catch(e){} } });
+          /* renvoi au serveur (file persistante PGSYNC) */
+          if(window._firebaseReady&&window._fb){ COLS.forEach(function(c){ (up[c]||[]).forEach(function(x){ try{ var p=window._fb.set(c,rid(c,x),x); if(p&&p.catch)p.catch(function(){}); }catch(e){} }); }); }
+          Object.keys(rep).forEach(function(c){jr('fusion',c,rep[c].ajoutes+rep[c].maj,JSON.stringify(rep[c]));});
+          var pel=(rep.eleves?rep.eleves.ajoutes:0), pm=(rep.eleves?rep.eleves.maj:0);
+          notif('🛟 Données locales conservées : '+tot+' fiche(s) non encore présentes sur le serveur ont été gardées et renvoyées'+(pel?' ('+pel+' élève(s))':'')+'.','success');
+          try{ if(typeof refreshUI==='function') refreshUI(); }catch(e){}
+        }
+        var after={}; COLS.forEach(function(c){after[c]=((DB[c])||[]).length;});
+        jr('controle','',JSON.stringify(before)+'→'+JSON.stringify(after));
+        COLS.forEach(function(c){mirror(c);});
+      }catch(e){ console.warn('PGCONS fusion',e); jr('erreur-fusion','',e&&e.message); }
+      finally{ merging=false; }
+      return ret;
+    });
+  };
+  w.__pgcons=1; window._loadFirebaseDB=w; return true;
+}
+
+/* ── temps réel : ne pas perdre les fiches locales en cours d'envoi ── */
+var PEND={};
+function wrapFb(){
+  var fb=window._fb; if(!fb||fb.__pgcons||!window.PGSB||!window.PGSB.installed) return false;
+  var oListen=fb.listen,oSet=fb.set;
+  if(typeof oSet==='function') fb.set=function(col,id,data){ if(col&&id!=null) PEND[col+'/'+id]=1; var p=oSet.apply(this,arguments); try{ Promise.resolve(p).then(function(){delete PEND[col+'/'+id];},function(){}); }catch(e){} return p; };
+  if(typeof oListen==='function') fb.listen=function(col,cb){
+    return oListen.call(this,col,function(data){
+      try{ if(Array.isArray(data)&&window.DB&&Array.isArray(DB[col])){
+        var have={}; data.forEach(function(x){have[rid(col,x)]=1;});
+        DB[col].forEach(function(x){ var i=rid(col,x); if(i&&!have[i]&&PEND[col+'/'+i]&&valid(col,x)) data.push(x); });
+      } }catch(e){}
+      return cb(data);
+    });
+  };
+  fb.__pgcons=1; return true;
+}
+
+var n=0, iv=setInterval(function(){ n++; try{ wrapSave(); wrapLoad(); wrapFb(); }catch(e){} if(n>800)clearInterval(iv); },400);
+setInterval(function(){ try{ wrapSave(); wrapLoad(); }catch(e){} },3000);
+setTimeout(function(){ try{ if(window.DB) COLS.forEach(function(c){seedSig(c,DB[c]);}); }catch(e){} },3000);
+
+window.PGCONS={journal:function(){try{return JSON.parse(localStorage.getItem(JK)||'[]');}catch(e){return [];}},
+  sauvegarde:function(){return idbGet('backup','avant-fusion');},
+  recuperer:function(){return idbGet('backup','avant-fusion').then(function(b){ if(!b) return 0; var n=0; COLS.forEach(function(c){ var have={}; (DB[c]||[]).forEach(function(x){have[rid(c,x)]=1;}); (b[c]||[]).forEach(function(x){ var i=rid(c,x); if(i&&!have[i]&&valid(c,x)){ DB[c].push(x); n++; } }); try{localStorage.setItem('pgnep_'+c,JSON.stringify(DB[c]));}catch(e){} }); try{refreshUI();}catch(e){} return n; });},
+  miroir:mirror,version:'4.1'};
+console.log('✅ PGNEP : conservation des données (fusion locale/serveur, miroir IndexedDB, journal)');
+})();
+</script>
+<script id="pgnep-impression-universelle">
+/* ═════════════════════════════════════════════════════════════════════════
+   [pgnep-impression-universelle] — PRÉPARATION UNIVERSELLE DES DOCUMENTS (build 2026.12.11.15)
+   100 % additif. Aucun calcul, aucune donnée, aucun compte, aucune fonction d'export Excel/Word n'est touché.
+   Chaque « Imprimer » / « PDF » / « Partager » ouvre d'abord la fenêtre de préparation
+   (format, orientation, marges, taille du texte, lignes par page, en-têtes répétés, pagination,
+   en-tête/pied, signature, qualité) avec aperçu intelligent, puis :
+     📕 PDF · 🖨️ Imprimer · 💬 WhatsApp · ✉️ E-mail
+   Le PDF est généré UNE SEULE FOIS (page par page, images allégées) puis réutilisé pour le
+   téléchargement, WhatsApp, l'e-mail et le partage natif. Le tableau récapitulatif (A4/A3) garde sa
+   fenêtre d'origine. Désactivation : PGPREP.off() / PGPREP.on().
+   ═════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGPREP) return;
+var W=window, MM=3.7795, PK='pgup_prefs';
+var FM={A4:[210,297],A3:[297,420],A5:[148,210]};
+var LIBS={c2:'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',pdf:'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'};
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function notif(m,t){try{W.showNotif(m,t||'info');}catch(e){}}
+function isOff(){try{return localStorage.getItem('pgup_off')==='1';}catch(e){return false;}}
+
+/* ── préférences ── */
+var DEF={fmt:'A4',ori:'',marge:'normale',mm:10,txt:'normale',lignes:0,thead:true,num:true,ent:'',pied:'PERROQUET PGNEP 3.2',sig:true,qual:'std'};
+function getP(){var o={};try{o=JSON.parse(localStorage.getItem(PK)||'{}')||{};}catch(e){}var p={};for(var k in DEF)p[k]=(o[k]!==undefined)?o[k]:DEF[k];return p;}
+function setP(p){try{localStorage.setItem(PK,JSON.stringify(p));}catch(e){}}
+
+/* ── géométrie ── */
+function geom(s,wide){
+  var ori=s.ori||(wide?'L':'P'), f=FM[s.fmt]||FM.A4, w=ori==='L'?f[1]:f[0], h=ori==='L'?f[0]:f[1];
+  var m=s.marge==='reduite'?5:(s.marge==='perso'?Math.max(0,Math.min(40,+s.mm||10)):10);
+  var mt=s.ent?Math.max(m,12):m, mb=(s.num||s.pied)?Math.max(m,12):m;
+  var z0=s.txt==='petite'?0.85:(s.txt==='grande'?1.15:1);
+  return {ori:ori,w:w,h:h,m:m,mt:mt,mb:mb,z0:z0,cw:Math.round((w-2*m)*MM),ch:Math.round((h-mt-mb)*MM),pw:w,ph:h};
+}
+
+/* ── chargement des bibliothèques PDF (une seule fois, mises en cache par le service worker) ── */
+var libP=null;
+function loadScript(u){return new Promise(function(ok,ko){var s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=function(){ko(new Error('Bibliothèque PDF indisponible (connexion requise la première fois)'));};document.head.appendChild(s);});}
+function loadLibs(){
+  if(W.html2canvas&&(W.jspdf&&W.jspdf.jsPDF)) return Promise.resolve();
+  if(!libP) libP=Promise.all([W.html2canvas?1:loadScript(LIBS.c2),(W.jspdf&&W.jspdf.jsPDF)?1:loadScript(LIBS.pdf)]).then(function(){},function(e){libP=null;throw e;});
+  return libP;
+}
+setTimeout(function(){try{if(navigator.onLine!==false&&!isOff())loadLibs().catch(function(){});}catch(e){}},6000);
+
+/* ── document source ── */
+function cleanDoc(win){
+  var d=win.document,cl=d.documentElement.cloneNode(true);
+  Array.prototype.forEach.call(cl.querySelectorAll('#pgp-bar,#pgp-css,.pgp-bar,#pgsh-bar,#pgsh-btn,#pgup-ov,#pgup-pv,#pgup-fab,#pgup-style,#pgup-css,script,.pg-noprint'),function(x){x.remove();});
+  Array.prototype.forEach.call(cl.querySelectorAll('.pgup-brk'),function(x){x.classList.remove('pgup-brk');});
+  return '<!doctype html>'+cl.outerHTML;
+}
+
+/* ── image allégée ── */
+function lighten(d){
+  var imgs=d.querySelectorAll('img'),jobs=[];
+  Array.prototype.forEach.call(imgs,function(im){
+    jobs.push(new Promise(function(ok){
+      function go(){ try{
+        var nw=im.naturalWidth,nh=im.naturalHeight; if(!nw||!nh){ok();return;}
+        var big=nw>1000||(im.src||'').length>300000; if(!big){ok();return;}
+        var k=Math.min(1,1000/Math.max(nw,nh)),c=d.createElement('canvas');c.width=Math.round(nw*k);c.height=Math.round(nh*k);
+        var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);
+        im.src=c.toDataURL('image/jpeg',0.8);
+      }catch(e){} ok(); }
+      if(im.complete) go(); else {im.onload=go;im.onerror=function(){ok();};setTimeout(ok,2500);}
+    }));
+  });
+  return Promise.all(jobs);
+}
+
+/* ── préparation d'un cadre de mesure/rendu (hors écran) ── */
+function frameFor(host,html,s){
+  return new Promise(function(res){
+    var hd=host.document,fr=hd.createElement('iframe');fr.setAttribute('aria-hidden','true');
+    fr.style.cssText='position:fixed;left:-12000px;top:0;border:0;width:1000px;height:1200px;visibility:hidden';
+    hd.body.appendChild(fr);
+    var d=fr.contentDocument;d.open();d.write(/<html[\s>]/i.test(html)?html:'<!doctype html><html><head><meta charset="utf-8"></head><body>'+html+'</body></html>');d.close();
+    var base=d.createElement('style');base.textContent='html,body{margin:0!important;padding:0!important;background:#fff!important}body{box-sizing:border-box}.pg-noprint,#pgp-bar,.pgp-bar,#pgsh-bar{display:none!important}@page{margin:0}';
+    d.head.appendChild(base);
+    setTimeout(function(){
+      var wide=false;
+      fr.style.width='1400px';var sw=d.documentElement.scrollWidth;wide=sw>760;
+      var g=geom(s,wide); fr.style.width=g.cw+'px';
+      var natW=Math.max(d.documentElement.scrollWidth,d.body.scrollWidth);
+      var z=Math.min(g.z0,natW>g.cw?g.cw/natW:g.z0); if(z<0.4)z=0.4;
+      var iw=Math.ceil(g.cw/z); fr.style.width=iw+'px';
+      lighten(d).then(function(){ res({fr:fr,d:d,g:g,z:z,iw:iw,wide:wide,natW:natW}); });
+    },250);
+  });
+}
+function outerH(el){var cs=el.ownerDocument.defaultView.getComputedStyle(el);return el.getBoundingClientRect().height+(parseFloat(cs.marginTop)||0)+(parseFloat(cs.marginBottom)||0);}
+function isBreak(v){return v==='page'||v==='always'||v==='left'||v==='right';}
+function rowsOf(t){return Array.prototype.slice.call(t.querySelectorAll('tr')).filter(function(r){return r.closest('table')===t;});}
+function findMain(d){
+  var best=null,n=0;Array.prototype.forEach.call(d.querySelectorAll('table'),function(t){var c=rowsOf(t).length;if(c>n){n=c;best=t;}});
+  return (best&&n>=12)?best:null;
+}
+function headSplit(t){
+  var rs=rowsOf(t),th=t.tHead?Array.prototype.slice.call(t.tHead.rows):[],i=0;
+  if(!th.length){while(i<rs.length&&rs[i].cells.length&&Array.prototype.every.call(rs[i].cells,function(c){return c.tagName==='TH';}))i++;th=rs.slice(0,i);}
+  var head=th,body=rs.filter(function(r){return head.indexOf(r)<0&&!(r.parentNode&&r.parentNode.tagName==='TFOOT');});
+  var foot=rs.filter(function(r){return r.parentNode&&r.parentNode.tagName==='TFOOT';});
+  return {head:head,body:body,foot:foot};
+}
+
+/* ── plan de pagination (même logique pour l'estimation et pour le PDF) ── */
+function plan(F,s){
+  var d=F.d,cap=Math.floor(F.g.ch/F.z),main=findMain(d),pages=[],body=d.body;
+  var root=body; while(true){var kids=Array.prototype.filter.call(root.children,function(e){return !/^(SCRIPT|STYLE|LINK)$/.test(e.tagName);});if(kids.length===1&&/^(DIV|MAIN|SECTION|ARTICLE)$/.test(kids[0].tagName)&&!(main&&kids[0]===main)&&!(kids[0].children.length===0)){root=kids[0];}else break;}
+  var units=Array.prototype.filter.call(root.children,function(e){return !/^(SCRIPT|STYLE|LINK)$/.test(e.tagName)&&e.getBoundingClientRect().height>0;});
+  var cur={items:[],h:0};
+  function flush(){if(cur.items.length){pages.push(cur);}cur={items:[],h:0};}
+  var rowsTotal=0,N=(+s.lignes)||0;
+  units.forEach(function(u,idx){
+    var cs=d.defaultView.getComputedStyle(u),h=outerH(u);
+    if(isBreak(cs.breakBefore)||isBreak(cs.pageBreakBefore)) flush();
+    if(main&&u!==main&&u.contains(main)||u===main){
+      var chainNodes=[],n=main; while(n&&n!==root){chainNodes.unshift(n);n=n.parentNode;}
+      /* chaîne [u … table] ; avant/après = frères à chaque niveau */
+      var before=[],after=[];
+      for(var i=0;i<chainNodes.length-1;i++){var c=chainNodes[i],ch=Array.prototype.slice.call(c.children),k=ch.indexOf(chainNodes[i+1]);
+        ch.slice(0,k).forEach(function(x){if(!/^(SCRIPT|STYLE)$/.test(x.tagName))before.push(x);});
+        ch.slice(k+1).forEach(function(x){if(!/^(SCRIPT|STYLE)$/.test(x.tagName))after.push(x);});}
+      var hb=before.reduce(function(a,x){return a+outerH(x);},0), ha=after.reduce(function(a,x){return a+outerH(x);},0);
+      var hs=headSplit(main), hh=hs.head.reduce(function(a,r){return a+r.getBoundingClientRect().height;},0);
+      var hf=hs.foot.reduce(function(a,r){return a+r.getBoundingClientRect().height;},0);
+      var rh=hs.body.map(function(r){return r.getBoundingClientRect().height||18;});
+      var tableExtra=Math.max(0,main.getBoundingClientRect().height-hh-hf-rh.reduce(function(a,x){return a+x;},0));
+      rowsTotal=hs.body.length;
+      var pos=0,first=true,startCur=cur;
+      while(pos<rh.length){
+        var used=first?(cur.h+hb):0, room=cap-used-hh-tableExtra-(hf?hf:0)-4, cnt=0, acc=0;
+        if(first&&cur.items.length&&room<rh[0]*2){flush();continue;}
+        while(pos+cnt<rh.length&&acc+rh[pos+cnt]<=room&&(!N||cnt<N)){acc+=rh[pos+cnt];cnt++;}
+        if(cnt===0)cnt=1;
+        var pg=first?cur:{items:[],h:0};
+        pg.items.push({t:'tab',main:main,chain:chainNodes,before:first?before:[],after:[],head:hs.head,foot:hs.foot,rows:hs.body.slice(pos,pos+cnt),hh:hh});
+        pg.h=used+acc+hh+tableExtra+hf;
+        if(first){first=false;cur=pg;}
+        pos+=cnt;
+        if(pos<rh.length){pages.push(pg);cur={items:[],h:0};}else{cur=pg;}
+      }
+      /* éléments après le tableau : sur la dernière page si place, sinon page suivante */
+      if(after.length){ if(cur.h+ha>cap){flush();} cur.items[cur.items.length-1]&&cur.items.length?0:0; cur.items.push({t:'after',nodes:after,chain:chainNodes,main:main}); cur.h+=ha; }
+      return;
+    }
+    if(h>cap*1.02){ /* bloc plus haut qu'une page : découpé en tranches */
+      flush(); var np=Math.ceil(h/cap); for(var k2=0;k2<np;k2++){pages.push({items:[{t:'slice',node:u,off:k2*cap,hh:cap}],h:cap});}
+      return;
+    }
+    if(cur.h+h>cap&&cur.items.length) flush();
+    cur.items.push({t:'node',node:u}); cur.h+=h;
+    if(isBreak(cs.breakAfter)||isBreak(cs.pageBreakAfter)) flush();
+  });
+  flush();
+  if(!pages.length) pages.push({items:[{t:'slice',node:body,off:0,hh:cap}],h:cap});
+  return {pages:pages,rows:rowsTotal,cap:cap,main:main};
+}
+
+/* ── aperçu intelligent ── */
+function analyse(host,html,s){
+  return frameFor(host,html,s).then(function(F){
+    var p=plan(F,s),d=F.d,minPx=99,els=d.querySelectorAll('td,th,p,span,li,div'),n=0,i,cs,fs;
+    for(i=0;i<els.length&&n<400;i++){ if(!(els[i].textContent||'').trim())continue; n++; fs=parseFloat(d.defaultView.getComputedStyle(els[i]).fontSize); if(fs&&fs<minPx)minPx=fs; }
+    var imgKB=0;Array.prototype.forEach.call(d.querySelectorAll('img'),function(im){imgKB+=Math.min(120,Math.round(((im.src||'').length*0.75)/1024));});
+    var pp=0;p.pages.forEach(function(pg){pg.items.forEach(function(it){if(it.t==='tab'&&it.rows.length>pp)pp=it.rows.length;});});
+    var out={pages:p.pages.length,rows:p.rows,perPage:pp,minPt:Math.round(minPx*F.z*0.75*10)/10,z:F.z,ori:F.g.ori,hasMain:!!p.main,sizeKB:Math.round(p.pages.length*(s.qual==='fast'?95:s.qual==='haute'?430:175)+imgKB),
+      sig:!!d.querySelector('[class*=sign],[class*=cachet],[id*=sign],[id*=cachet]'),wide:F.wide,fit:F.natW>F.g.cw};
+    F.fr.remove(); return out;
+  });
+}
+
+/* ── rendu PDF page par page ── */
+function makePdf(host,html,s,onProg,keep){
+  var q=s.qual==='fast'?{sc:1.15,q:0.65}:(s.qual==='haute'?{sc:2.2,q:0.92}:{sc:1.5,q:0.72});
+  return loadLibs().then(function(){return frameFor(host,html,s);}).then(function(F){
+    var p=plan(F,s),g=F.g,d=F.d,pdf=new W.jspdf.jsPDF({orientation:g.ori==='L'?'landscape':'portrait',unit:'mm',format:[g.pw,g.ph],compress:true});
+    var total=p.pages.length,i=0;
+    function stage(pg){
+      var wrap=d.createElement('div');wrap.style.cssText='position:absolute;left:0;top:0;width:'+g.cw+'px;height:'+g.ch+'px;overflow:hidden;background:#fff';
+      var inn=d.createElement('div');inn.style.cssText='width:'+F.iw+'px;transform:scale('+F.z+');transform-origin:0 0;background:#fff';
+      wrap.appendChild(inn);d.body.appendChild(wrap);
+      pg.items.forEach(function(it){
+        if(it.t==='node'){inn.appendChild(it.node.cloneNode(true));}
+        else if(it.t==='slice'){var box=d.createElement('div');box.style.cssText='position:relative;width:'+F.iw+'px;height:'+it.hh+'px;overflow:hidden';var c=it.node.cloneNode(true);c.style.cssText+=';position:absolute;left:0;top:'+(-it.off)+'px;width:'+F.iw+'px';box.appendChild(c);inn.appendChild(box);}
+        else if(it.t==='tab'){
+          var cont=inn,chain=it.chain,tabClone=null;
+          for(var a=0;a<chain.length-1;a++){var sh=chain[a].cloneNode(false);cont.appendChild(sh);
+            var kids=Array.prototype.slice.call(chain[a].children),k=kids.indexOf(chain[a+1]);
+            if(it.before.length)kids.slice(0,k).forEach(function(x){if(it.before.indexOf(x)>=0)sh.appendChild(x.cloneNode(true));});
+            cont=sh;}
+          var t=it.main.cloneNode(false);cont.appendChild(t);
+          var colg=it.main.querySelectorAll(':scope>colgroup');Array.prototype.forEach.call(colg,function(c2){t.appendChild(c2.cloneNode(true));});
+          if(it.head.length){var th=d.createElement('thead');it.head.forEach(function(r){th.appendChild(r.cloneNode(true));});t.appendChild(th);}
+          var tb=d.createElement('tbody');it.rows.forEach(function(r){tb.appendChild(r.cloneNode(true));});t.appendChild(tb);
+          if(it.foot.length&&pg.last){var tf=d.createElement('tfoot');it.foot.forEach(function(r){tf.appendChild(r.cloneNode(true));});t.appendChild(tf);}
+          pg._cont=cont;
+        }
+        else if(it.t==='after'){var tgt=pg._cont||inn;it.nodes.forEach(function(x){tgt.appendChild(x.cloneNode(true));});}
+      });
+      return wrap;
+    }
+    function next(){
+      if(i>=total){
+        /* numérotation, en-tête, pied (dessinés dans le PDF) */
+        for(var k=1;k<=total;k++){pdf.setPage(k);pdf.setFontSize(8);pdf.setTextColor(90);
+          if(s.ent)pdf.text(String(s.ent),g.pw/2,Math.max(5,g.mt/2+1),{align:'center'});
+          if(s.pied)pdf.text(String(s.pied),g.m,g.ph-Math.max(4,g.mb/2-1));
+          if(s.num)pdf.text('Page '+k+' / '+total,g.pw-g.m,g.ph-Math.max(4,g.mb/2-1),{align:'right'});}
+        var blob=pdf.output('blob');F.fr.remove();return blob;
+      }
+      var pg=p.pages[i];pg.last=(i===total-1);
+      var el=stage(pg);
+      return W.html2canvas(el,{scale:q.sc,backgroundColor:'#ffffff',useCORS:true,logging:false,windowWidth:g.cw+20}).then(function(cv){
+        var img=cv.toDataURL('image/jpeg',q.q);if(keep)keep.push(img);
+        if(i>0)pdf.addPage([g.pw,g.ph],g.ori==='L'?'landscape':'portrait');
+        pdf.addImage(img,'JPEG',g.m,g.mt,g.cw/MM,g.ch/MM,undefined,'FAST');
+        el.remove();i++;if(onProg)onProg(i,total);
+        return new Promise(function(r){setTimeout(r,0);}).then(next);
+      });
+    }
+    return next();
+  });
+}
+
+/* ── partage du fichier PDF (réutilise le même Blob) ── */
+function dl(host,b,n){var a=host.document.createElement('a');a.href=URL.createObjectURL(b);a.download=n;host.document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},6000);}
+function sharePdf(host,blob,nom,mode){
+  var file=null;try{file=new File([blob],nom+'.pdf',{type:'application/pdf'});}catch(e){}
+  var nav=host.navigator,can=!!(file&&nav.canShare&&nav.share&&nav.canShare({files:[file]}));
+  var txt=encodeURIComponent(nom+' — document PERROQUET PGNEP (PDF en pièce jointe)');
+  if(can){return nav.share({files:[file],title:nom,text:nom}).catch(function(e){if(e&&e.name==='AbortError')return;dl(host,blob,nom+'.pdf');});}
+  dl(host,blob,nom+'.pdf');
+  setTimeout(function(){ if(mode==='wa')host.open('https://wa.me/?text='+txt,'_blank'); else if(mode==='mail')host.location.href='mailto:?subject='+encodeURIComponent(nom)+'&body='+txt; },500);
+  notif('PDF téléchargé : joignez-le dans '+(mode==='wa'?'WhatsApp':'votre e-mail')+' (le partage direct dépend du navigateur).','info');
+  return Promise.resolve();
+}
+function nomSur(s){return String(s||'document').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,50)||'document';}
+
+/* ── CSS d'impression appliqué au document imprimé ── */
+function printCss(s,g,z){
+  var q=function(t){return String(t).replace(/["\\\n\r]/g,' ');};
+  var c='@page{size:'+g.pw+'mm '+g.ph+'mm;margin:'+g.mt+'mm '+g.m+'mm '+g.mb+'mm '+g.m+'mm;'+
+    (s.ent?'@top-center{content:"'+q(s.ent)+'";font:8pt Arial;color:#555}':'')+
+    (s.pied?'@bottom-left{content:"'+q(s.pied)+'";font:8pt Arial;color:#555}':'')+
+    (s.num?'@bottom-right{content:"Page " counter(page) " / " counter(pages);font:8pt Arial;color:#555}':'')+'}'+
+    '@media print{html,body{background:#fff!important}'+(z!==1?'body{zoom:'+z+'}':'')+
+    (s.thead?'thead{display:table-header-group}tfoot{display:table-footer-group}':'')+'tr{break-inside:avoid}.pgup-brk{break-after:page!important;page-break-after:always!important}#pgup-ov,#pgup-pv,#pgup-fab,.pgp-bar,#pgsh-bar,#pgsh-offer{display:none!important}'+
+    (s.sig===false?'[class*=sign],[class*=cachet],[id*=sign],[id*=cachet]{display:none!important}':'')+'}';
+  return c;
+}
+function markBreaks(doc,s,cap){
+  Array.prototype.forEach.call(doc.querySelectorAll('.pgup-brk'),function(x){x.classList.remove('pgup-brk');});
+  var main=findMain(doc);if(!main)return;
+  var hs=headSplit(main);
+  if(s.thead&&!main.tHead&&hs.head.length){var th=doc.createElement('thead');main.insertBefore(th,main.firstChild);hs.head.forEach(function(r){th.appendChild(r);});}
+  var N=(+s.lignes)||0;if(cap&&N>cap)N=cap;if(N>0){hs.body.forEach(function(r,i){if((i+1)%N===0&&i+1<hs.body.length)r.classList.add('pgup-brk');});}
+}
+
+/* ── fenêtre de préparation ── */
+var UICSS='#pgup-ov{position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:2147483200;display:flex;align-items:center;justify-content:center;font-family:Arial,Helvetica,sans-serif;padding:10px;box-sizing:border-box}'+
+ '#pgup-box{background:#fff;border-radius:12px;padding:16px 18px;width:min(470px,96vw);max-height:94vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.35);color:#0f172a;box-sizing:border-box}'+
+ '#pgup-box h3{margin:0 0 10px;font-size:16px;color:#055a2b}#pgup-box .r{margin:9px 0 3px;font-size:13px;font-weight:700}#pgup-box label{font-size:13px;margin-right:12px;white-space:nowrap}#pgup-box .g{color:#64748b;font-size:12px}'+
+ '#pgup-box select,#pgup-box input[type=text],#pgup-box input[type=number]{padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;max-width:100%;box-sizing:border-box}'+
+ '#pgup-info{margin:12px 0;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:12.5px;line-height:1.5}'+
+ '#pgup-info.w{background:#fff7ed;border-color:#fed7aa}#pgup-box .bt{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}'+
+ '#pgup-box button{padding:11px 8px;border:0;border-radius:9px;font:700 13.5px Arial;color:#fff;cursor:pointer}#pgup-box button[disabled]{opacity:.55;cursor:wait}'+
+ '#pgup-fab{position:fixed;bottom:12px;left:12px;z-index:2147483100;background:#055a2b;color:#fff;border:0;border-radius:20px;padding:8px 14px;font:700 12px Arial;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.3)}';
+
+function openUI(ctx){
+  var host=ctx.host,hd=host.document;
+  if(hd.getElementById('pgup-ov'))return;
+  if(!hd.getElementById('pgup-style')){var st=hd.createElement('style');st.id='pgup-style';st.textContent=UICSS;hd.head.appendChild(st);}
+  var fab=hd.getElementById('pgup-fab');if(fab)fab.remove();
+  var s=getP(),o=hd.createElement('div');o.id='pgup-ov';o.className='pg-noprint';
+  var html=ctx.html();
+  o.innerHTML='<div id="pgup-box"><h3>🖨️ Préparation du document'+(ctx.title?' · '+esc(ctx.title).slice(0,60):'')+'</h3>'+
+   '<div class="r">Format du papier</div><label><input type="radio" name="pf" value="A4"> A4</label><label><input type="radio" name="pf" value="A3"> A3 <span class="g">(plus de lignes)</span></label><label><input type="radio" name="pf" value="A5"> A5</label>'+
+   '<div class="r">Orientation</div><label><input type="radio" name="po" value="L"> ↔ Paysage</label><label><input type="radio" name="po" value="P"> ↕ Portrait</label>'+
+   '<div class="r">Marges</div><select id="pg-m"><option value="normale">Normales (10 mm)</option><option value="reduite">Réduites (5 mm)</option><option value="perso">Personnalisées…</option></select> <input id="pg-mm" type="number" min="0" max="40" step="1" style="width:64px;display:none"> <span id="pg-mmu" class="g" style="display:none">mm</span>'+
+   '<div class="r">Taille du texte</div><select id="pg-t"><option value="petite">Petite</option><option value="normale">Normale</option><option value="grande">Grande</option></select>'+
+   '<div id="pg-lg"><div class="r">Lignes (élèves) par page</div><select id="pg-l"><option value="0">Automatique (le plus de lignes possible)</option>'+[20,25,30,35,40,45,50,60,70,80,100].map(function(v){return '<option value="'+v+'">'+v+'</option>';}).join('')+'</select></div>'+
+   '<div class="r">Options</div><label><input type="checkbox" id="pg-h"> Répéter les en-têtes de tableaux</label><br><label><input type="checkbox" id="pg-n"> Numéroter les pages</label>'+
+   '<div id="pg-sg" style="display:none"><label><input type="checkbox" id="pg-s"> Signature et cachet</label></div>'+
+   '<div class="r">En-tête / pied de page</div><input type="text" id="pg-e" placeholder="En-tête (facultatif)" style="width:100%;margin-bottom:5px"><input type="text" id="pg-p" placeholder="Pied de page" style="width:100%">'+
+   '<div class="r">Qualité du PDF</div><select id="pg-q"><option value="fast">Rapide (fichier léger)</option><option value="std">Standard</option><option value="haute">Haute (fichier plus lourd)</option></select>'+
+   '<div id="pgup-info">Analyse du document…</div>'+
+   '<button id="pg-prev" style="background:#7c3aed;width:100%">👁️ Aperçu avant impression / PDF</button>'+
+   '<div class="bt"><button id="pg-pdf" style="background:#b91c1c">📕 PDF<br><span style="font-weight:400;font-size:11px">Générer le document</span></button><button id="pg-prt" style="background:#055a2b">🖨️ Imprimer<br><span style="font-weight:400;font-size:11px">Impression directe</span></button>'+
+   '<button id="pg-wa" style="background:#16a34a">💬 WhatsApp<br><span style="font-weight:400;font-size:11px">Partager le PDF</span></button><button id="pg-ml" style="background:#2563eb">✉️ E-mail<br><span style="font-weight:400;font-size:11px">Envoyer le PDF</span></button></div>'+
+   '<div style="text-align:center;margin-top:10px"><button id="pg-x" style="background:#e2e8f0;color:#0f172a;padding:8px 22px">Annuler</button></div></div>';
+  hd.body.appendChild(o);
+  function $(i){return hd.getElementById(i);}
+  function cur(){var f=o.querySelector('input[name=pf]:checked'),g=o.querySelector('input[name=po]:checked');
+    return {fmt:f?f.value:'A4',ori:g?g.value:'',marge:$('pg-m').value,mm:+$('pg-mm').value||10,txt:$('pg-t').value,lignes:+$('pg-l').value||0,thead:$('pg-h').checked,num:$('pg-n').checked,ent:$('pg-e').value,pied:$('pg-p').value,sig:$('pg-s').checked,qual:$('pg-q').value};}
+  [].forEach.call(o.querySelectorAll('input[name=pf]'),function(x){x.checked=(x.value===s.fmt);});
+  $('pg-m').value=s.marge;$('pg-mm').value=s.mm;$('pg-t').value=s.txt;$('pg-l').value=String(s.lignes);$('pg-h').checked=!!s.thead;$('pg-n').checked=!!s.num;$('pg-e').value=s.ent;$('pg-p').value=s.pied;$('pg-s').checked=s.sig!==false;$('pg-q').value=s.qual;
+  var state={blob:null,key:'',busy:false,info:null,tm:null,imgs:[]};
+  function showMM(){var p=$('pg-m').value==='perso';$('pg-mm').style.display=p?'':'none';$('pg-mmu').style.display=p?'':'none';}
+  function infoRefresh(){
+    clearTimeout(state.tm);
+    state.tm=setTimeout(function(){
+      var c=cur();$('pgup-info').textContent='Analyse du document…';
+      analyse(host,html,c).then(function(a){
+        state.info=a;
+        var oriRad=o.querySelector('input[name=po]:checked');
+        if(!oriRad){var r=o.querySelector('input[name=po][value='+(a.wide?'L':'P')+']');if(r){r.checked=true;infoRefresh();return;}}
+        $('pg-lg').style.display=a.hasMain?'':'none';$('pg-sg').style.display=a.sig?'':'none';
+        var kb=a.sizeKB>1024?(Math.round(a.sizeKB/102.4)/10)+' Mo':a.sizeKB+' Ko';
+        var small=a.minPt<7,warn=[];
+        if(small)warn.push('⚠️ Texte très petit ('+a.minPt+' pt) : choisissez A3, le portrait/paysage adapté ou moins de lignes par page.');
+        if(a.fit)warn.push('ℹ️ Le tableau est plus large que la page : il est réduit automatiquement ('+Math.round(a.z*100)+' %).');
+        var i=$('pgup-info');i.className=small?'w':'';
+        if(c.lignes&&a.perPage&&c.lignes>a.perPage)warn.push('ℹ️ Cette page contient au maximum '+a.perPage+' lignes dans ce format : '+a.perPage+' lignes par page seront utilisées (A3 ou texte plus petit pour en mettre plus).');
+        i.innerHTML='<b>'+(a.rows?a.rows+' ligne(s)/élève(s) → ':'')+a.pages+' page(s) '+c.fmt+' '+(a.ori==='L'?'paysage':'portrait')+'</b> · PDF ≈ '+kb+(warn.length?'<br><span style="color:#c2410c">'+warn.join('<br>')+'</span>':'');
+      },function(){$('pgup-info').textContent='Aperçu indisponible (le document reste imprimable).';});
+    },250);
+  }
+  [].forEach.call(o.querySelectorAll('input,select'),function(x){x.addEventListener('change',function(){state.blob=null;showMM();infoRefresh();});});
+  [$('pg-e'),$('pg-p'),$('pg-mm')].forEach(function(x){x.addEventListener('input',function(){state.blob=null;});});
+  showMM();infoRefresh();
+  function close(){clearTimeout(state.tm);o.remove();if(ctx.onClose)ctx.onClose();}
+  function gen(btn){
+    var c=cur();setP(c);var key=JSON.stringify(c)+html.length;
+    if(state.blob&&state.key===key)return Promise.resolve(state.blob);
+    var bs=o.querySelectorAll('.bt button');[].forEach.call(bs,function(b){b.disabled=true;});
+    var inf=$('pgup-info');inf.className='';inf.textContent='Préparation du PDF…';
+    var t0=Date.now();
+    var keep=[];
+    return makePdf(host,html,c,function(i,n){inf.textContent='Préparation du PDF… page '+i+' / '+n;},keep).then(function(b){
+      state.imgs=keep;state.blob=b;state.key=key;[].forEach.call(bs,function(x){x.disabled=false;});
+      inf.className='';inf.innerHTML='✅ PDF prêt ('+Math.round(b.size/1024)+' Ko, '+Math.round((Date.now()-t0)/100)/10+' s). Il sera réutilisé pour le téléchargement, WhatsApp et l’e-mail.';return b;
+    },function(e){[].forEach.call(bs,function(x){x.disabled=false;});inf.className='w';inf.textContent='PDF indisponible : '+((e&&e.message)||e)+'. Utilisez « Imprimer » puis « Enregistrer au format PDF ».';throw e;});
+  }
+  var nom=nomSur(ctx.title);
+  $('pg-pdf').onclick=function(){gen().then(function(b){dl(host,b,nom+'.pdf');},function(){});};
+  $('pg-wa').onclick=function(){gen().then(function(b){sharePdf(host,b,nom,'wa');},function(){});};
+  $('pg-ml').onclick=function(){gen().then(function(b){sharePdf(host,b,nom,'mail');},function(){});};
+  $('pg-prt').onclick=function(){var c=cur();setP(c);var a=state.info,g=geom(c,a&&a.wide);var z=a?a.z:g.z0;ctx.cap=a&&a.perPage?a.perPage:0;close();try{ctx.print(c,g,z);}catch(e){notif('Impression impossible : '+e.message,'error');}};
+  $('pg-prev').onclick=function(){
+    gen().then(function(){
+      var imgs=state.imgs,n=imgs.length,i=0,zm=1;if(!n)return;
+      var pv=hd.createElement('div');pv.id='pgup-pv';pv.className='pg-noprint';pv.style.cssText='position:fixed;inset:0;background:#1e293b;z-index:2147483300;display:flex;flex-direction:column;font-family:Arial';
+      pv.innerHTML='<div style="display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px;background:#0f172a;color:#fff;font-size:13px"><button id="pv-p" style="background:#475569">◀</button><b id="pv-n"></b><button id="pv-s" style="background:#475569">▶</button><button id="pv-m" style="background:#475569">−</button><button id="pv-z" style="background:#475569">+</button><button id="pv-prt" style="background:#055a2b">🖨️ Imprimer</button><button id="pv-pdf" style="background:#b91c1c">📕 PDF</button><button id="pv-wa" style="background:#16a34a">💬</button><button id="pv-c" style="background:#e2e8f0;color:#0f172a">✕ Fermer l’aperçu</button></div><div id="pv-v" style="flex:1;overflow:auto;text-align:center;padding:10px"><img id="pv-i" style="background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.5);max-width:none"></div>';
+      [].forEach.call(pv.querySelectorAll('button'),function(b){b.style.cssText+=';border:0;border-radius:8px;color:'+(b.id==='pv-c'?'#0f172a':'#fff')+';padding:8px 12px;font:700 13px Arial;cursor:pointer';});
+      hd.body.appendChild(pv);
+      function show(){var im=hd.getElementById('pv-i'),w=Math.min(hd.documentElement.clientWidth-30,900)*zm;im.style.width=w+'px';im.src=imgs[i];hd.getElementById('pv-n').textContent='Page '+(i+1)+' / '+n;}
+      hd.getElementById('pv-p').onclick=function(){if(i>0){i--;show();hd.getElementById('pv-v').scrollTop=0;}};
+      hd.getElementById('pv-s').onclick=function(){if(i<n-1){i++;show();hd.getElementById('pv-v').scrollTop=0;}};
+      hd.getElementById('pv-z').onclick=function(){zm=Math.min(3,zm+.25);show();};
+      hd.getElementById('pv-m').onclick=function(){zm=Math.max(.4,zm-.25);show();};
+      hd.getElementById('pv-c').onclick=function(){pv.remove();};
+      hd.getElementById('pv-pdf').onclick=function(){dl(host,state.blob,nom+'.pdf');};
+      hd.getElementById('pv-wa').onclick=function(){sharePdf(host,state.blob,nom,'wa');};
+      hd.getElementById('pv-prt').onclick=function(){pv.remove();$('pg-prt').click();};
+      pv.addEventListener('keydown',function(e){});
+      show();
+    },function(){});
+  };
+  $('pg-x').onclick=close;
+  o.addEventListener('click',function(e){if(e.target===o)close();});
+}
+function addFab(host,reopen){
+  var hd=host.document;if(hd.getElementById('pgup-fab')||!hd.body)return;
+  var b=hd.createElement('button');b.id='pgup-fab';b.className='pg-noprint';b.type='button';b.textContent='⚙️ Préparer / PDF / partager';b.onclick=function(){b.remove();reopen();};hd.body.appendChild(b);
+}
+
+/* ═══ A) fenêtres d'impression ouvertes par l'application ═══ */
+function skip(w){try{var t=(w.document.title||'');return /^Tableau récapitulatif/i.test(t)||!!w.document.querySelector('meta[name=pgup-skip]');}catch(e){return true;}}
+function hookWin(w){
+  try{
+    if(w.__pgupHooked)return;w.__pgupHooked=1;
+    var real=w.print;
+    var ctxOpen=function(){
+      var ctx={host:w,title:(w.document.title||'document'),html:function(){return cleanDoc(w);},
+        print:function(s,g,z){
+          var d=w.document,old=d.getElementById('pgup-css');if(old)old.remove();
+          var st=d.createElement('style');st.id='pgup-css';st.textContent=printCss(s,g,z);d.body.appendChild(st);markBreaks(d,s,ctx.cap);
+          w.__pgupBusy=1;setTimeout(function(){try{real.call(w);}catch(e){}w.__pgupBusy=0;addFab(w,ctxOpen);},150);
+        },onClose:function(){addFab(w,ctxOpen);}};
+      openUI(ctx);
+    };
+    w.print=function(){
+      if(isOff()||w.__pgupBusy||skip(w)||!w.document||!w.document.body){return real.apply(w,arguments);}
+      ctxOpenSoon();
+    };
+    function ctxOpenSoon(){var t=0,iv=setInterval(function(){t++;try{if(w.closed){clearInterval(iv);return;}if(w.document&&w.document.body&&(w.document.body.textContent||'').length>20){clearInterval(iv);ctxOpen();}}catch(e){clearInterval(iv);}if(t>20)clearInterval(iv);},120);}
+  }catch(e){}
+}
+(function(){
+  var prev=W.open;if(prev.__pgup)return;
+  var n=function(){var w=prev.apply(this,arguments);try{var u=arguments[0];if(w&&(!u||/^(about:blank|blob:|data:)?$/.test(String(u))||String(u).indexOf(location.origin)===0))hookWin(w);}catch(e){}return w;};
+  n.__pgup=1;W.open=n;
+})();
+
+/* ═══ B) impression de la page affichée (window.print) ═══ */
+(function(){
+  var op=W.print;if(!op||op.__pgup)return;
+  var np=function(){
+    if(isOff()||W.__pgupBusy||document.getElementById('pgup-ov'))return op.apply(this,arguments);
+    var pg=document.querySelector('.page.active'),self=this,args=arguments;
+    if(!pg)return op.apply(self,args);
+    var ctx={host:W,title:((document.querySelector('.topbar-title,#topbar-title')||{}).textContent||document.title||'document').trim(),
+      html:function(){var cl=pg.cloneNode(true);Array.prototype.forEach.call(cl.querySelectorAll('.pg-noprint,button,.btn,script,input[type=file],select,.pgtri-bar,.pgtri-ck'),function(x){x.remove();});
+        var css=Array.prototype.map.call(document.querySelectorAll('style'),function(s){return s.outerHTML;}).join('');
+        return '<!doctype html><html><head><meta charset="utf-8">'+css+'</head><body style="background:#fff">'+cl.outerHTML+'</body></html>';},
+      print:function(s,g,z){
+        var st=document.createElement('style');st.id='pgup-css';st.textContent=printCss(s,g,z);document.body.appendChild(st);markBreaks(pg,s,ctx.cap);
+        W.__pgupBusy=1;
+        var done=function(){W.__pgupBusy=0;try{st.remove();Array.prototype.forEach.call(document.querySelectorAll('.pgup-brk'),function(x){x.classList.remove('pgup-brk');});var of=document.getElementById('pgsh-offer');if(of)of.remove();}catch(e){}};
+        W.addEventListener('afterprint',function f(){W.removeEventListener('afterprint',f);done();});
+        setTimeout(function(){try{op.apply(self,args);}catch(e){done();}setTimeout(done,60000);},200);
+      }};
+    openUI(ctx);
+  };
+  np.__pgup=1;W.print=np;
+})();
+
+/* ═══ C) partage direct (PV, etc.) : même fenêtre de préparation ═══ */
+(function(){
+  var iv=setInterval(function(){
+    var S=W.PGSHARE2;if(!S||S.partager.__pgup)return;
+    var o=S.partager;
+    S.partager=function(html,nom,opt){
+      if(isOff())return o.apply(this,arguments);
+      openUI({host:W,title:nom||'document',html:function(){return /<html[\s>]/i.test(html)?html:'<!doctype html><html><head><meta charset="utf-8">'+Array.prototype.map.call(document.querySelectorAll('style'),function(s){return s.outerHTML;}).join('')+'</head><body style="background:#fff">'+html+'</body></html>';},
+        print:function(){return o.call(S,html,nom,opt);}});
+      return Promise.resolve();
+    };
+    S.partager.__pgup=1;
+    if(W.PGSHARE)W.PGSHARE.fromHtml=function(h,n){return S.partager(h,n);};
+    clearInterval(iv);
+  },700);
+})();
+
+W.PGPREP={version:'3.2',off:function(){try{localStorage.setItem('pgup_off','1');}catch(e){}},on:function(){try{localStorage.removeItem('pgup_off');}catch(e){}},
+  open:openUI,makePdf:function(html,s){return makePdf(W,html,Object.assign(getP(),s||{}));},analyse:function(html,s){return analyse(W,html,Object.assign(getP(),s||{}));},plan:plan,geom:geom,markBreaks:markBreaks,printCss:printCss};
+console.log('✅ PGNEP : préparation universelle des impressions / PDF / partage');
 })();
 </script>
 </body>
