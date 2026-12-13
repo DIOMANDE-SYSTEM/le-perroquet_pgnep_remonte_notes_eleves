@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.11.21">
+<meta name="pgnep-build" content="2026.12.13.28">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -26707,6 +26707,7 @@ function iaModal(){
 
 /* ───────── API publique ───────── */
 window.PGBAR={
+  _cfg:function(){return CFG;}, _sync:function(){try{reindex();saveLS();registerEvals();renderPanel();refreshViews();}catch(e){}},
   version:VCALC, maj:MAJ,
   cfg:function(ecole,classe){return getCfg(ecole,classe);},
   spec:noteSpec, compute:compute, analyse:analyse, extraEvals:extraEvals, preview:preview, refresh:renderPanel,
@@ -36925,6 +36926,7 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
    var P=pupils(ecoleId,classe),evt=EVS[c],cols=[],rows=[],E=0;
    var notes=P.map(function(p){return noteOf(p.id,evt);});
    notes.some(function(n){if(!n)return false;try{var sp=W.PGBAR&&W.PGBAR.spec?W.PGBAR.spec(n):null;if(sp&&sp.matieres){cols=sp.matieres.map(function(m){return {key:m.key,label:m.label||m.key,max:m.max||10};});E=+sp.echelle||0;return true;}}catch(e){}return false;});
+   try{var fx0=W.PGMATFIX&&W.PGMATFIX.fiche?W.PGMATFIX.fiche(ecoleId,classe,evt):null;if(fx0&&fx0.cols&&fx0.cols.length){cols=fx0.cols;E=+fx0.E||E;}}catch(e){}
    if(!cols.length){var M=ev('typeof MATIERES!=="undefined"?MATIERES:null')||{},cl=M[classe]||[];cols=(cl||[]).map(function(m){return {key:m.key||m.id,label:m.label||m.nom||m.key,max:m.max||10};});}
    if(!cols.length||!E){try{var pn={eleve_id:(P[0]||{}).id,eval_type:evt,classe:classe,notes:{},horodatage:new Date().toISOString()},sp0=W.PGBAR.spec(pn);if(sp0){if(!cols.length&&sp0.matieres)cols=sp0.matieres.map(function(m){return {key:m.key,label:m.label||m.key,max:m.max||10};});if(!E)E=+sp0.echelle||0;}}catch(e){}}
    if(!E)E=(/^(CP1|CP2)$/.test(classe)?10:20);
@@ -36933,6 +36935,7 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
      var total=0;vals.forEach(function(v){if(v!=null)total+=v;});
      var r10=0;
      if(n){try{var cn=W.calcNote(n);r10=cn.maxMoy>0?cn.moy/cn.maxMoy*10:0;}catch(e){var s=0,m=0;cols.forEach(function(c0,k){if(vals[k]!=null){s+=vals[k];m+=c0.max;}});r10=m>0?s/m*10:0;}}
+     if(n&&W.PGMATFIX&&W.PGMATFIX.differs){try{if(W.PGMATFIX.differs(n,cols)){var s2=0,m2=0;cols.forEach(function(c0,k){if(vals[k]!=null){s2+=vals[k];m2+=c0.max;}});r10=m2>0?s2/m2*10:0;}}catch(e){}}
      r10=r2(r10);var moy=r2(r10*E/10);
      rows.push({p:p,sexe:sexe(p),vals:vals,total:r2(total),moy:moy,r10:r10,dec:r10>=5?'A':(r10===0?'Abs':'R'),ment:mentionCompo(r10),saisi:!!n});
    });
@@ -38461,6 +38464,7 @@ function frameFor(host,html,s,noLight){
     setTimeout(function(){
       var wide=false;
       fr.style.width='1400px';var sw=d.documentElement.scrollWidth;wide=sw>760;
+      try{if(d.querySelector('.bulletin')){var mc=0;Array.prototype.forEach.call(d.querySelectorAll('table'),function(t){Array.prototype.forEach.call(t.rows,function(r){if(r.cells.length>mc)mc=r.cells.length;});});if(mc<=6)wide=false;}}catch(e){}
       var g=geom(s,wide); fr.style.width=g.cw+'px';
       var natW=Math.max(d.documentElement.scrollWidth,d.body.scrollWidth);
       var z=Math.min(g.z0,natW>g.cw?g.cw/natW:g.z0); if(z<0.4)z=0.4;
@@ -38529,7 +38533,7 @@ function plan(F,s){
       flush(); var np=Math.ceil(h/cap); for(var k2=0;k2<np;k2++){pages.push({items:[{t:'slice',node:u,off:k2*cap,hh:cap}],h:cap});}
       return;
     }
-    if(cur.h+h>cap&&cur.items.length) flush();
+    if(cur.h+h>cap&&cur.items.length){ if(h<=cap&&cur.items.every(function(x){return x.t==='node'&&x.node.matches&&x.node.matches('table.pgh,[data-pgh]');})){cur={items:[],h:0};} else flush(); }
     cur.items.push({t:'node',node:u}); cur.h+=h;
     if(isBreak(cs.breakAfter)||isBreak(cs.pageBreakAfter)) flush();
   });
@@ -38837,7 +38841,7 @@ function hookWin(w){
     var o=S.partager;
     S.partager=function(html,nom,opt){
       if(isOff())return o.apply(this,arguments);
-      openUI({host:W,title:nom||'document',html:function(){return /<html[\s>]/i.test(html)?html:'<!doctype html><html><head><meta charset="utf-8">'+Array.prototype.map.call(document.querySelectorAll('style'),function(s){return s.outerHTML;}).join('')+'</head><body style="background:#fff">'+html+'</body></html>';},
+      openUI({host:W,title:nom||'document',html:function(){var h=/<html[\s>]/i.test(html)?html:'<!doctype html><html><head><meta charset="utf-8">'+Array.prototype.map.call(document.querySelectorAll('style'),function(s){return s.outerHTML;}).join('')+'</head><body style="background:#fff">'+html+'</body></html>';try{if(W.PGDED&&W.PGDED.cleanHtml)h=W.PGDED.cleanHtml(h,true);}catch(e){}return h;},
         print:function(){return o.call(S,html,nom,opt);}});
       return Promise.resolve();
     };
@@ -39138,7 +39142,7 @@ console.log('✅ PGNEP : visibilité des élèves (comparaison tolérante de la 
 </script>
 <script id="pgnep-entetes-intelligents">
 /* ═════════════════════════════════════════════════════════════════════════
-   [pgnep-entetes-intelligents] — EN-TÊTES / BAS DE PAGE SANS RÉPÉTITION (build 2026.12.11.21) — 100 % additif
+   [pgnep-entetes-intelligents] — EN-TÊTES / BAS DE PAGE SANS RÉPÉTITION (build 2026.12.11.23) — 100 % additif
    • « EPP : EPP LANGUIBONOU 2 » → « École : EPP LANGUIBONOU 2 » ; « IEPP : IEPP X » → « Inspection : IEPP X » ;
      « DRENAET : DRENAET X » → « Direction régionale : DRENAET X » (le libellé n'est jamais répété devant le même mot).
    • Un seul bloc d'en-tête par document (le second, qui répète DRENAET / IEPP déjà affichés, est supprimé).
@@ -39151,7 +39155,7 @@ console.log('✅ PGNEP : visibilité des élèves (comparaison tolérante de la 
 'use strict';
 if(window.PGDED) return;
 var W=window;
-var CSS='table.pvt,table.st{margin-right:2px!important;margin-bottom:12px!important;box-shadow:1px 1px 0 #000}'+
+var CSS='table.pvt,table.st{margin-left:auto!important;margin-right:auto!important;margin-bottom:12px!important;box-shadow:1px 1px 0 #000}table.pvt:not([style*="max-width"]),table.st:not([style*="max-width"]){width:calc(100% - 3px)!important}'+
   'table.pvt+table.st,table.pvt+p{margin-top:10px}.sg{margin-top:28px!important;padding-bottom:12px}p[style*="Fait à"],p.pgded-fait{margin-top:14px!important}'+
   '@media print{.pgph,#pg-update-footer.pgded-hide{display:none!important}table.pvt,table.st{box-shadow:none}table.pvt,table.st{border-right:1px solid #000;border-bottom:1px solid #000}}';
 function injectCss(d){try{if(!d||!d.head||d.getElementById('pgded-css'))return;var s=d.createElement('style');s.id='pgded-css';s.textContent=CSS;d.head.appendChild(s);}catch(e){}}
@@ -39180,6 +39184,37 @@ function fixLabels(root){
     if(nv!==v)t.nodeValue=nv;
   });
 }
+
+/* 1bis) en-tête officiel : « DIRECTION RÉGIONALE : DRENAET X » → « DRENAET X » ; « INSPECTION DE L’ENSEIGNEMENT PRÉSCOLAIRE ET PRIMAIRE : IEPP X » → « IEPP X » */
+var HLAB=/(DIRECTION\s+R[ÉE]GIONALE|INSPECTION\s+DE\s+L.{1,8}?ENSEIGNEMENT\s+PR[ÉE]SCOLAIRE\s+ET\s+PRIMAIRE)\s*:\s*/i;
+var DOTS=/^[\s….·_.\-]*$/;
+function hKind(l){return /^DIRECTION/i.test(l)?'DRENAET':'IEPP';}
+function hVal(kind,v){ /* valeur affichée */
+  if(DOTS.test(v))return {pre:kind+' : ',v:v};
+  if(!new RegExp('^\\s*'+(kind==='IEPP'?'IEPP':'DREN'),'i').test(v))return {pre:kind+' ',v:v};
+  return {pre:'',v:v};
+}
+function fixHead(root){
+  try{
+    var d=root.ownerDocument||root,tw=d.createTreeWalker(root,4,null),nodes=[],n;
+    while((n=tw.nextNode()))nodes.push(n);
+    nodes.forEach(function(t){
+      var v=t.nodeValue;if(!v||v.indexOf(':')<0)return;
+      var m=HLAB.exec(v);if(!m)return;
+      var kind=hKind(m[1]),before=v.slice(0,m.index),rest=v.slice(m.index+m[0].length);
+      if(rest.replace(/\s+/g,'')){var h=hVal(kind,rest);t.nodeValue=before+h.pre+h.v;}
+      else{var nx=t.nextSibling,txt=nx?(nx.nodeType===1?nx.textContent:nx.nodeValue):'';var h2=hVal(kind,String(txt||''));t.nodeValue=before+h2.pre;}
+    });
+  }catch(e){}
+}
+/* même règle sur du HTML texte (exports Word) */
+function headStr(h){
+  if(typeof h!=='string'||h.indexOf(':')<0)return h;
+  return h.replace(/(DIRECTION\s+R[ÉE]GIONALE|INSPECTION\s+DE\s+L.{1,8}?ENSEIGNEMENT\s+PR[ÉE]SCOLAIRE\s+ET\s+PRIMAIRE)\s*:\s*((?:<[^>]+>\s*)*)([^<]*)/gi,function(a,l,tags,val){
+    var k=hKind(l),x=hVal(k,val);return x.pre+tags+x.v;
+  }).replace(/\bEPP\s*:\s*(?=(?:<[^>]+>\s*)*EPP\b)/g,'École : ');
+}
+
 /* 2) un seul en-tête */
 function dedupHeaders(root){
   var hs=[].slice.call(root.querySelectorAll('table.pgh,[data-pgh]'));
@@ -39218,10 +39253,20 @@ function dedupFoot(root){
   [].slice.call(root.querySelectorAll('p')).forEach(function(p){var t=(p.textContent||'').trim();if(/^Fait à/i.test(t)){p.classList.add('pgded-fait');var k=norm(t);if(seen['f'+k])p.remove();else seen['f'+k]=1;}});
 }
 function cleanRoot(root){
-  try{if(!root||!root.querySelector)return;var d=root.ownerDocument||document;fixLabels(root);dedupHeaders(root);dedupLogos(root);dedupFoot(root);if(root.nodeType===1&&root.tagName==='HTML')injectCss(d);}catch(e){}
+  try{if(!root||!root.querySelector)return;var d=root.ownerDocument||document;fixHead(root);fixLabels(root);dedupHeaders(root);dedupLogos(root);dedupFoot(root);if(root.nodeType===1&&root.tagName==='HTML')injectCss(d);}catch(e){}
 }
 function cleanDoc(win){try{var d=win.document;injectCss(d);if(d.body)cleanRoot(d.body);}catch(e){}}
 
+/* chaîne HTML → chaîne HTML nettoyée (utilisé avant l'écriture des fenêtres d'impression et avant le PDF) */
+function cleanHtml(h,forPdf){
+  try{
+    if(typeof h!=='string'||h.length<200)return h;
+    var doc=new DOMParser().parseFromString(/<html[\s>]/i.test(h)?h:'<!doctype html><html><head><meta charset="utf-8"></head><body>'+h+'</body></html>','text/html');
+    injectCss(doc);cleanRoot(doc.body);if(forPdf)[].slice.call(doc.querySelectorAll('.pgph,#pg-update-footer')).forEach(function(x){x.remove();});
+    var dt=/^\s*<!doctype/i.test(h)||!/<html[\s>]/i.test(h)?'<!doctype html>':'';
+    return dt+doc.documentElement.outerHTML;
+  }catch(e){return h;}
+}
 /* 5) pied de page « version » en double (écran) */
 function footerDup(){
   try{
@@ -39237,7 +39282,8 @@ setInterval(footerDup,2500);
 (function(){
   var prev=W.open;if(prev.__pgded)return;
   var n=function(){var w=prev.apply(this,arguments);
-    try{if(w){var t=0,iv=setInterval(function(){t++;try{if(w.closed){clearInterval(iv);return;}var d=w.document;if(d&&d.body&&(d.body.textContent||'').length>30){cleanDoc(w);if(t>6)clearInterval(iv);}}catch(e){clearInterval(iv);}if(t>24)clearInterval(iv);},250);}}catch(e){}
+    try{if(w){try{var d0=w.document,ow=d0.write;d0.write=function(){var a=[].slice.call(arguments);if(a.length===1&&typeof a[0]==='string'&&a[0].length>300&&/<table|<div/i.test(a[0])){try{a[0]=cleanHtml(a[0]);}catch(e){}}return ow.apply(this,a);};}catch(e){}
+      var t=0,iv=setInterval(function(){t++;try{if(w.closed){clearInterval(iv);return;}var d=w.document;if(d&&d.body&&(d.body.textContent||'').length>30){cleanDoc(w);if(t>6)clearInterval(iv);}}catch(e){clearInterval(iv);}if(t>24)clearInterval(iv);},250);}}catch(e){}
     return w;};
   n.__pgded=1;W.open=n;
 })();
@@ -39246,8 +39292,328 @@ var q=0;
 function scan(){q=0;try{[].slice.call(document.querySelectorAll('#pv-prev')).forEach(function(r){cleanRoot(r);});}catch(e){}}
 new MutationObserver(function(ms){if(q)return;for(var i=0;i<ms.length;i++){var a=ms[i].addedNodes;for(var j=0;j<a.length;j++){var x=a[j];if(x.nodeType===1&&x.querySelector&&(x.id==='pv-prev'||x.querySelector('#pv-prev')||(x.closest&&x.closest('#pv-prev')))){q=setTimeout(scan,120);return;}}}}).observe(document.body||document.documentElement,{childList:true,subtree:true});
 setTimeout(scan,800);
-W.PGDED={cleanRoot:cleanRoot,cleanDoc:cleanDoc,fixLabels:fixLabels,version:'1.0'};
+/* « PDF / Partager » de la page PV : même fenêtre de préparation que partout (sinon : ancien circuit lent et sans nettoyage) */
+W.addEventListener('click',function(e){
+  try{
+    var b=e.target&&e.target.closest&&e.target.closest('[data-pv=share]');if(!b)return;
+    if(localStorage.getItem('pgup_off')==='1'||!W.PGSHARE2||!W.PGSHARE2.partager||!W.PGSHARE2.partager.__pgup)return;
+    var pv=document.getElementById('pv-prev');if(!pv||pv.querySelector('.pgtri-ck'))return;
+    e.preventDefault();e.stopImmediatePropagation();
+    var cl=pv.cloneNode(true);[].slice.call(cl.querySelectorAll('.pg-noprint')).forEach(function(x){x.remove();});
+    var nm='PV-'+((W.PGPV&&W.PGPV.state)?W.PGPV.state.vue+'-'+W.PGPV.state.classe:'document');
+    W.PGSHARE2.partager(cl.innerHTML,nm);
+  }catch(er){}
+},true);
+
+/* exports Word : même en-tête simplifié (Blob .doc uniquement, seulement s'il contient le modèle d'en-tête) */
+(function(){
+  try{
+    var OB=W.Blob;if(!OB||OB.__pgded)return;
+    var NB=class extends OB{constructor(p,o){
+      try{var ty=(o&&o.type)||'';if(p&&p.length&&/msword|ms-word|html/i.test(ty)){p=[].slice.call(p).map(function(x){return(typeof x==='string'&&/DIRECTION\s+R[ÉE]GIONALE|INSPECTION\s+DE\s+L/i.test(x))?headStr(x):x;});}}catch(e){}
+      super(p,o);}
+      static [Symbol.hasInstance](x){return x instanceof OB;}};
+    NB.__pgded=1;W.Blob=NB;
+  }catch(e){}
+})();
+/* en-têtes visibles à l'écran (autres pages) : même simplification */
+setInterval(function(){try{[].slice.call(document.querySelectorAll('table.pgh,[data-pgh],table.hd,.fh-c')).forEach(function(h){if(HLAB.test(h.textContent||''))fixHead(h);});}catch(e){}},1200);
+W.PGDED={cleanRoot:cleanRoot,cleanDoc:cleanDoc,cleanHtml:cleanHtml,fixLabels:fixLabels,fixHead:fixHead,headStr:headStr,version:'1.2'};
 console.log('✅ PGNEP : en-têtes et bas de page sans répétition');
+})();
+</script>
+<script id="pgnep-matieres-respect">
+/* ═════════════════════════════════════════════════════════════════════════
+   [pgnep-matieres-respect] — LES MATIÈRES ET BARÈMES PERSONNALISÉS SONT TOUJOURS RESPECTÉS (build 2026.12.13.27) — 100 % additif
+   Règle : aucune mise à jour, aucune synchronisation ne remet les matières par défaut chez un utilisateur qui les a personnalisées.
+   1) Récupération fiable des paramètres (collection cloud « bareme_config ») : à la connexion, toutes les minutes, au retour du réseau.
+      • un paramétrage personnalisé local n'est JAMAIS remplacé par une version « par défaut » ; il est renvoyé au serveur ;
+      • un paramétrage présent seulement sur l'appareil (envoi raté) est renvoyé au serveur ;
+      • copie de sécurité locale des paramétrages personnalisés ; restauration si la fiche de paramètres a disparu.
+   2) École recréée / identifiant différent : le paramétrage personnalisé d'une école de même nom est reconduit (copie, l'original reste).
+   3) « Gérer les matières et barèmes » : les paramètres du serveur sont chargés AVANT l'ouverture (jamais d'écrasement par la liste par défaut)
+      + bouton « 🕘 Versions précédentes » pour rétablir une configuration antérieure (historique conservé).
+   4) « Résultat de la composition » / « État des résultats » / PV : colonnes = matières réellement configurées (intitulés, ordre, barèmes) ;
+      une note saisie avec un autre barème garde ses valeurs enregistrées (rien n'est modifié) ; sa moyenne est lue sur les matières affichées.
+   Aucune note, aucun compte, aucun paramétrage d'utilisateur n'est modifié par ce module.
+   ═════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+var W=window;
+if(W.PGMATFIX) return;
+var COL='bareme_config', BAK='pgnep_bareme_bak', CL=/^(CP1|CP2|CE1|CE2)$/;
+function user(){try{return (typeof currentUser!=='undefined'&&currentUser)?currentUser:null;}catch(e){return null;}}
+function clone(o){return JSON.parse(JSON.stringify(o));}
+function norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');}
+function annee(){return String(W.ANNEE_SCOLAIRE||'2026-2027');}
+function cid(ecole,an,classe){return ecole+'__'+(an||annee())+'__'+classe;}
+function ready(){return !!(W.PGBAR&&W.PGBAR._cfg&&W.PGBAR.cfg);}
+function C(){return ready()?W.PGBAR._cfg():null;}
+function actives(c){return (c&&c.matieres_dyn&&c.matieres_dyn.enabled&&c.matieres_dyn.liste)?c.matieres_dyn.liste.filter(function(m){return m&&m.actif!==false&&m.key;}):[];}
+function isCustom(c){return actives(c).length>0;}
+function log(m){try{var a=JSON.parse(localStorage.getItem('pgnep_matfix_log')||'[]');a.push({t:new Date().toISOString(),m:String(m).slice(0,200)});localStorage.setItem('pgnep_matfix_log',JSON.stringify(a.slice(-60)));}catch(e){}}
+function cloudOk(){return !!(W._firebaseReady&&W._fb&&typeof W._fb.getAll==='function'&&typeof W._fb.set==='function');}
+
+/* ── copie de sécurité locale des paramétrages personnalisés ── */
+function readBak(){try{return JSON.parse(localStorage.getItem(BAK)||'{}')||{};}catch(e){return {};}}
+function backup(){
+  var c=C();if(!c)return;var b=readBak(),ch=false;
+  Object.keys(c).forEach(function(id){var x=c[id];if(isCustom(x)&&(!b[id]||String(x.modifie_le||'')>=String(b[id].modifie_le||''))){var s=JSON.stringify(x);if(!b[id]||JSON.stringify(b[id])!==s){b[id]=JSON.parse(s);ch=true;}}});
+  if(ch){try{localStorage.setItem(BAK,JSON.stringify(b));}catch(e){}}
+}
+function restore(){
+  var c=C();if(!c)return false;var b=readBak(),ch=false;
+  Object.keys(b).forEach(function(id){var l=c[id];if(!l||!l.matieres_dyn){c[id]=JSON.parse(JSON.stringify(b[id]));ch=true;log('restauré depuis la copie locale : '+id);}});
+  return ch;
+}
+
+/* ── école de même nom, identifiant différent : reconduction du paramétrage personnalisé (copie) ── */
+function adopt(){
+  var c=C();if(!c)return false;var es=(W.DB&&DB.ecoles)||[],ch=false,an=annee();
+  var byName={};es.forEach(function(e){var k=norm(e.nom);if(k){(byName[k]=byName[k]||[]).push(e);}});
+  Object.keys(c).slice().forEach(function(id){
+    var x=c[id];if(!x||!x.classe||!CL.test(x.classe)||!isCustom(x)||String(x.annee_scolaire||an)!==an)return;
+    var src=es.filter(function(e){return e.id===x.ecole_id;})[0];
+    var cands=src?(byName[norm(src.nom)]||[]):[];
+    cands.forEach(function(S){
+      if(S.id===x.ecole_id)return;
+      if(src&&S.iepp&&src.iepp&&norm(S.iepp)!==norm(src.iepp))return;
+      var t=cid(S.id,an,x.classe),cur=c[t];
+      if(cur&&cur.matieres_dyn)return;
+      var n=clone(x);n.id=t;n.ecole_id=S.id;c[t]=n;ch=true;log('paramétrage reconduit '+id+' → '+t);
+      try{if(cloudOk())W._fb.set(COL,t,clone(n));}catch(e){}
+    });
+  });
+  return ch;
+}
+
+/* ── fusion avec le cloud ── */
+function pushOne(x){try{if(cloudOk()){var p=W._fb.set(COL,x.id,clone(x));if(p&&p.catch)p.catch(function(){});}}catch(e){}}
+function merge(arr){
+  var c=C();if(!c)return false;var ch=false,push={},ids={};
+  (arr||[]).forEach(function(r){
+    if(!r||!r.id||!r.classe)return;ids[r.id]=1;var l=c[r.id];
+    if(!l){c[r.id]=r;ch=true;return;}
+    var rm=String(r.modifie_le||''),lm=String(l.modifie_le||'');
+    if(rm>lm){ if(isCustom(l)&&!r.matieres_dyn){push[l.id]=l;} else {c[r.id]=r;ch=true;} }
+    else if(lm>rm){push[l.id]=l;}
+  });
+  Object.keys(c).forEach(function(id){var x=c[id];if(!ids[id]&&x&&x.classe&&x.modifie_le)push[id]=x;});
+  var n=0;Object.keys(push).forEach(function(id){if(n++<40)pushOne(push[id]);});
+  return ch;
+}
+function afterChange(){
+  try{W.PGBAR._sync();}catch(e){}
+  try{var s=W.PGPV&&W.PGPV.state;if(s&&s.mode&&document.getElementById('pv-prev'))W.PGPV.go(s.mode,s.vue);}catch(e){}
+}
+var busy=false,lastCloud=null,lastCloudAt=0;
+function pull(){
+  return new Promise(function(res){
+    if(!ready()||!cloudOk()||busy){backup();return res(false);}
+    var p;try{p=W._fb.getAll(COL);}catch(e){return res(false);}
+    if(!p||!p.then)return res(false);
+    busy=true;
+    p.then(function(arr){
+      busy=false;lastCloud={};(arr||[]).forEach(function(r){if(r&&r.id)lastCloud[r.id]=String(r.modifie_le||'');});lastCloudAt=Date.now();var a=merge(arr),b=restore(),d=adopt();backup();
+      if(a||b||d)afterChange();
+      res(true);
+    },function(){busy=false;res(false);});
+  });
+}
+
+/* ── colonnes des fiches de résultats ── */
+function fiche(ecoleId,classe,evt){
+  try{
+    if(!ready()||!CL.test(classe)||!/^composition[1-4]$/.test(evt||''))return null;
+    var cfg=W.PGBAR.cfg(ecoleId,classe);if(!isCustom(cfg))return null;
+    var cols=actives(cfg).map(function(m){return {key:m.key,label:String(m.label||m.key),max:Number(m.max)||10};});
+    cols.__fx=1;
+    return {cols:cols,E:Number(cfg.matieres_dyn.echelle)||(/^CP/.test(classe)?10:20)};
+  }catch(e){return null;}
+}
+function differs(n,cols){
+  try{
+    if(!cols||!cols.__fx||!n)return false;
+    var sp=W.PGBAR.spec(n);if(!sp||!sp.matieres)return true;
+    var a=sp.matieres.map(function(m){return m.key+':'+m.max;}).join('|'),b=cols.map(function(m){return m.key+':'+m.max;}).join('|');
+    return a!==b;
+  }catch(e){return false;}
+}
+
+/* ── « Gérer les matières et barèmes » : paramètres du serveur chargés avant l'ouverture ── */
+function wrapOpen(){
+  var M=W.PGMAT;if(!M||typeof M.open!=='function'||M.open.__pgmf)return false;
+  var o=M.open;
+  var w=function(){var a=arguments,self=this,done=false;function go(){if(done)return;done=true;try{o.apply(self,a);}catch(e){console.warn(e);}}
+    try{pull().then(go,go);}catch(e){go();}setTimeout(go,2500);};
+  w.__pgmf=1;M.open=w;return true;
+}
+function curCtx(){
+  try{
+    var se=document.getElementById('sel-eleve'),el=se&&se.value?(DB.eleves||[]).filter(function(x){return x.id===se.value;})[0]:null;
+    if(el)return {classe:el.classe,ecole:el.ecole_id};
+    var u=(typeof getCurrentUserData==='function')?getCurrentUserData():null;
+    if(u&&u.structure_val)return {classe:u.structure_val,ecole:(typeof resolveEcoleId==='function')?resolveEcoleId(u.ecole_val):u.ecole_val};
+  }catch(e){}
+  return null;
+}
+function histModal(){
+  var cx=curCtx();if(!cx||!ready())return;var cfg=W.PGBAR.cfg(cx.ecole,cx.classe);
+  var H=((cfg&&cfg.dyn_hist)||[]).filter(function(e){return e&&e.dyn&&e.dyn.liste;}).slice().reverse();
+  var o=document.createElement('div');o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100010;display:flex;align-items:center;justify-content:center;padding:12px';
+  var esc=function(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});};
+  o.innerHTML='<div style="background:#fff;border-radius:12px;max-width:560px;width:100%;max-height:85vh;overflow:auto;padding:16px;font:13px Arial"><b style="font-size:15px">🕘 Versions précédentes — '+esc(cx.classe)+'</b><p style="color:#475569;margin:6px 0 10px">Rétablir une configuration l\'enregistre comme nouvelle version ; les notes déjà saisies ne sont pas modifiées.</p><div id="pgmf-l"></div><button type="button" id="pgmf-c" style="margin-top:10px;padding:8px 14px;border:0;border-radius:8px;background:#e2e8f0;font-weight:700;cursor:pointer">Fermer</button></div>';
+  document.body.appendChild(o);
+  var l=o.querySelector('#pgmf-l');
+  if(!H.length)l.innerHTML='<div style="color:#64748b">Aucune version antérieure enregistrée.</div>';
+  H.forEach(function(e,i){
+    var act=(e.dyn.liste||[]).filter(function(m){return m.actif!==false;});
+    var d=document.createElement('div');d.style.cssText='border-top:1px solid #e2e8f0;padding:8px 0';
+    d.innerHTML='<div><b>'+esc(new Date(e.depuis).toLocaleString('fr-FR'))+'</b> · '+esc(e.par||'')+' · '+act.length+' matière(s) · moyenne sur '+esc(e.dyn.echelle)+(e.dyn.enabled?'':' · (anciennes règles)')+'</div><div style="color:#475569;margin:3px 0">'+act.map(function(m){return esc(m.label)+' /'+esc(m.max);}).join(' · ')+'</div><button type="button" style="padding:6px 10px;border:0;border-radius:8px;background:#055a2b;color:#fff;font-weight:700;cursor:pointer">↩ Rétablir cette version</button>';
+    d.querySelector('button').onclick=function(){
+      if(!confirm('Rétablir cette version ('+act.length+' matières) pour '+cx.classe+' ?'))return;
+      try{W.PGBAR.dynSave(cx.ecole,cx.classe,clone(e.dyn));var x=document.getElementById('pgmat-x');if(x)x.click();if(o.parentNode)o.parentNode.removeChild(o);try{showNotif('✅ Version rétablie','success');}catch(_){}}catch(er){alert('Impossible de rétablir : '+(er&&er.message));}
+    };
+    l.appendChild(d);
+  });
+  o.querySelector('#pgmf-c').onclick=function(){if(o.parentNode)o.parentNode.removeChild(o);};
+  o.addEventListener('click',function(ev){if(ev.target===o&&o.parentNode)o.parentNode.removeChild(o);});
+}
+new MutationObserver(function(ms){
+  for(var i=0;i<ms.length;i++){var a=ms[i].addedNodes;for(var j=0;j<a.length;j++){var x=a[j];
+    if(x.nodeType===1&&(x.id==='pgmat-modal'||(x.querySelector&&x.querySelector('#pgmat-ft')))){setTimeout(function(){
+      var ft=document.getElementById('pgmat-ft');if(!ft||ft.querySelector('#pgmf-hist'))return;
+      var cx=curCtx(),cfg=cx&&ready()?W.PGBAR.cfg(cx.ecole,cx.classe):null;if(!cfg||!(cfg.dyn_hist||[]).length)return;
+      var b=document.createElement('button');b.type='button';b.id='pgmf-hist';b.className='pgb-b';b.textContent='🕘 Versions précédentes';b.onclick=histModal;ft.insertBefore(b,ft.firstChild?ft.children[1]||null:null);
+    },60);return;}}
+  }
+}).observe(document.documentElement,{childList:true,subtree:true});
+
+
+/* ── État des paramètres de matières + envoi forcé (visible dans la pastille 🛟) ── */
+function inScope(c){
+  try{var u=user();if(!u)return false;var r=String(u.role||'').toLowerCase();if(r==='admin'||r==='superadmin'||r==='super_admin'||u.login==='diomande')return true;
+    var ids=(typeof getScopeEcoles==='function'?getScopeEcoles():[]).map(function(e){return e.id;});return ids.indexOf(c.ecole_id)>=0;}catch(e){return false;}
+}
+function personnalise(c){return isCustom(c)||!!(c&&c.matieres_cp1_compo1&&Object.keys(c.matieres_cp1_compo1).length)||!!(c&&c.matieres_dyn);}
+function rowsEtat(){
+  var cc=C()||{},es=(W.DB&&DB.ecoles)||[],out=[];
+  Object.keys(cc).forEach(function(id){
+    var c=cc[id];if(!c||!c.classe||!personnalise(c)||!inScope(c))return;
+    var e=es.filter(function(x){return x.id===c.ecole_id;})[0];
+    var lab=actives(c).map(function(m){return m.label;});
+    if(!lab.length&&c.matieres_cp1_compo1)lab=Object.keys(c.matieres_cp1_compo1).map(function(k){return c.matieres_cp1_compo1[k];});
+    var cl=lastCloud?(lastCloud[id]===undefined?'absent':(lastCloud[id]>=String(c.modifie_le||'')?'ok':'ancien')):'?';
+    out.push({id:id,ecole:e?e.nom:c.ecole_id,classe:c.classe,lab:lab,maj:c.modifie_le||'',par:c.modifie_par||(c.matieres_dyn&&c.matieres_dyn.par)||'',cloud:cl});
+  });
+  out.sort(function(a,b){return (a.ecole+a.classe).localeCompare(b.ecole+b.classe);});
+  return out;
+}
+function envoyer(){
+  var cc=C()||{},list=Object.keys(cc).map(function(k){return cc[k];}).filter(function(c){return c&&c.classe&&c.modifie_le&&personnalise(c)&&inScope(c);});
+  if(!cloudOk())return Promise.resolve({n:list.length,ok:0,ko:list.length,err:'cloud non connecté'});
+  var ok=0,ko=0,err='';
+  return Promise.all(list.map(function(c){
+    try{return Promise.resolve(W._fb.set(COL,c.id,clone(c))).then(function(v){if(v===false){ko++;err=err||'refusé ou différé';}else ok++;},function(e){ko++;err=err||String((e&&(e.code||e.message))||e);});}
+    catch(e){ko++;err=err||String(e&&e.message||e);return Promise.resolve();}
+  })).then(function(){return pull();}).then(function(){return {n:list.length,ok:ok,ko:ko,err:err};});
+}
+function etatModal(){
+  var esc=function(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});};
+  var o=document.createElement('div');o.id='pgmf-etat';o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100010;display:flex;align-items:center;justify-content:center;padding:12px';
+  document.body.appendChild(o);
+  function draw(msg){
+    var R=rowsEtat(),ic={ok:'✅ sur le serveur',absent:'⏳ pas encore sur le serveur',ancien:'⏳ version plus ancienne sur le serveur','?':'… à vérifier'};
+    o.innerHTML='<div style="background:#fff;border-radius:12px;max-width:760px;width:100%;max-height:88vh;overflow:auto;padding:16px;font:13px Arial"><b style="font-size:15px">🧮 Paramètres des matières — état d’envoi</b><p style="color:#475569;margin:6px 0 10px">Matières personnalisées trouvées sur cet appareil'+(lastCloudAt?' (serveur vérifié à '+new Date(lastCloudAt).toLocaleTimeString('fr-FR')+')':'')+'. Rien n’est modifié ici.</p>'+
+    (R.length?'<table style="width:100%;border-collapse:collapse;font-size:12px"><tr style="background:#f1f5f9"><th style="text-align:left;padding:4px">École</th><th>Classe</th><th style="text-align:left">Matières</th><th>Dernière modif.</th><th>Serveur</th></tr>'+
+      R.map(function(r){return '<tr><td style="padding:4px;border-top:1px solid #e2e8f0">'+esc(r.ecole)+'</td><td style="text-align:center;border-top:1px solid #e2e8f0">'+esc(r.classe)+'</td><td style="border-top:1px solid #e2e8f0">'+(r.lab.length?esc(r.lab.join(' · ')):'—')+'</td><td style="border-top:1px solid #e2e8f0;white-space:nowrap">'+(r.maj?esc(new Date(r.maj).toLocaleDateString('fr-FR'))+' '+esc(r.par):'—')+'</td><td style="border-top:1px solid #e2e8f0">'+ic[r.cloud]+'</td></tr>';}).join('')+'</table>'
+     :'<div style="color:#b45309;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px">Aucun paramétrage de matières personnalisé n’est connu de cet appareil pour votre périmètre. Si l’école en avait un, il a été saisi sur un autre appareil et n’a pas encore été envoyé au serveur : ouvrez l’application sur cet appareil (connecté à Internet), puis revenez ici.</div>')+
+    '<div id="pgmf-msg" style="margin:10px 0;color:#0f172a">'+(msg||'')+'</div><button type="button" id="pgmf-send" style="padding:9px 14px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:700;cursor:pointer">📤 Envoyer / actualiser maintenant</button> <button type="button" id="pgmf-close" style="padding:9px 14px;border:0;border-radius:8px;background:#e2e8f0;font-weight:700;cursor:pointer">Fermer</button></div>';
+    o.querySelector('#pgmf-close').onclick=function(){if(o.parentNode)o.parentNode.removeChild(o);};
+    o.querySelector('#pgmf-send').onclick=function(){
+      o.querySelector('#pgmf-msg').textContent='Envoi en cours…';
+      envoyer().then(function(r){
+        var m=r.n?(r.ok+' paramétrage(s) envoyé(s)'+(r.ko?', '+r.ko+' refusé(s) ('+esc(r.err)+')':'')+'.'):'Rien à envoyer.';
+        if(/42501|permission|policy|auth|jwt/i.test(String(r.err)))m+=' ⚠️ Droits Supabase manquants (code 42501) : le Super administrateur doit exécuter le script PERROQUET_SQL_V4.sql dans Supabase → SQL Editor.';
+        draw(m);
+      });
+    };
+  }
+  draw('');
+  o.addEventListener('click',function(ev){if(ev.target===o&&o.parentNode)o.parentNode.removeChild(o);});
+  if(navigator.onLine!==false)pull().then(function(){if(document.getElementById('pgmf-etat')&&!/Envoi/.test((o.querySelector('#pgmf-msg')||{}).textContent||''))draw('');});
+}
+setInterval(function(){
+  try{var p=document.getElementById('pgfull-panel');if(!p||p.style.display!=='block'||p.querySelector('#pgmf-open'))return;
+    var b=document.createElement('button');b.type='button';b.id='pgmf-open';b.textContent='🧮 État des paramètres de matières';b.style.cssText='display:block;width:100%;margin-top:6px;padding:9px;border:0;border-radius:8px;font:700 13px Arial;color:#fff;background:#0f766e;cursor:pointer';b.onclick=etatModal;p.appendChild(b);}catch(e){}
+},800);
+
+/* ── planification ── */
+var last=0;
+function tick(force){
+  try{
+    if(!user()||!ready())return;
+    wrapOpen();
+    if(restore()||adopt())afterChange();
+    backup();
+    var now=Date.now();
+    if(force||now-last>60000){last=now;if(navigator.onLine!==false)pull();}
+  }catch(e){}
+}
+setInterval(tick,3000);
+W.addEventListener('online',function(){setTimeout(function(){tick(true);},1500);});
+document.addEventListener('visibilitychange',function(){if(!document.hidden)setTimeout(function(){tick(true);},800);});
+W.PGMATFIX={etat:rowsEtat,envoyer:envoyer,pull:pull,fiche:fiche,differs:differs,backup:backup,restore:restore,adopt:adopt,version:'1.1'};
+console.log('✅ PGNEP : matières et barèmes personnalisés respectés (fiches, synchro, mises à jour)');
+})();
+</script>
+
+<script id="pgnep-synchro-perimetre">
+/* ═════════════════════════════════════════════════════════════════════════
+   [pgnep-synchro-perimetre] — MESSAGES DE SYNCHRO DE MASSE RÉSERVÉS AU SUPER ADMINISTRATEUR (build 2026.12.11.25) — 100 % additif
+   • « Données locales conservées : N fiche(s)… renvoyées » et « Modification enregistrée… PAS encore sur le serveur » (ainsi que les
+     alertes techniques Supabase / sauvegarde locale) ne s'affichent plus que pour le super administrateur (admin / superadmin / diomande).
+   • Les autres utilisateurs ne voient que leur propre synchronisation (pastille 🛟 : opérations en attente de CET appareil / CE compte).
+   • La barre « N note(s) en attente de synchronisation… / Synchroniser maintenant / Détails » (Saisie des notes) est réservée au super administrateur.
+   • L'avis « Nouvelle version disponible » n'est pas concerné : il reste affiché pour tous les utilisateurs.
+   Aucune donnée, aucune synchronisation, aucun droit n'est modifié : seul l'affichage de ces messages change.
+   ═════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+var W=window;
+if(W.PGPER) return;
+var SA=/PAS encore sur le serveur|Donn[ée]es locales conserv[ée]es|Supabase est vide|Supabase : connexion impossible|serveur a refus[ée] de supprimer|Copie de s[ée]curit[ée] locale/i;
+function user(){try{return (typeof currentUser!=='undefined'&&currentUser)?currentUser:null;}catch(e){return null;}}
+function isSA(u){
+  if(!u)return false;
+  var r=String(u.role||'').toLowerCase();
+  return r==='admin'||r==='superadmin'||r==='super_admin'||u.login==='diomande';
+}
+function wrap(){
+  var o=W.showNotif;if(typeof o!=='function'||o.__pgper)return false;
+  var w=function(msg,type){
+    try{
+      if(typeof msg==='string'&&SA.test(msg)){
+        var u=user();
+        if(u){ if(!isSA(u))return; }               /* autre utilisateur : message non affiché */
+        else{                                       /* session pas encore connue : on attend, puis on décide */
+          var a=arguments,self=this,n=0,iv=setInterval(function(){n++;var v=user();if(v||n>20){clearInterval(iv);if(v&&isSA(v))try{o.apply(self,a);}catch(e){}}},500);
+          return;
+        }
+      }
+    }catch(e){}
+    return o.apply(this,arguments);
+  };
+  w.__pgper=1;W.showNotif=w;try{(0,eval)('showNotif=window.showNotif');}catch(e){}
+  return true;
+}
+wrap();
+var t=0,iv=setInterval(function(){t++;try{if(W.showNotif&&!W.showNotif.__pgper)wrap();}catch(e){}if(t>40)clearInterval(iv);},1500);
+/* barre « N note(s) en attente de synchronisation » (page Saisie des notes) : super administrateur seulement */
+try{var st=document.createElement('style');st.id='pgper-css';st.textContent='body:not(.pgper-sa) #pgoff-bar{display:none!important}';document.head.appendChild(st);}catch(e){}
+setInterval(function(){try{document.body.classList.toggle('pgper-sa',isSA(user()));}catch(e){}},700);
+W.PGPER={estSuperAdmin:function(){return isSA(user());},version:'1.1'};
+console.log('✅ PGNEP : messages de synchro de masse réservés au super administrateur');
 })();
 </script>
 </body>
