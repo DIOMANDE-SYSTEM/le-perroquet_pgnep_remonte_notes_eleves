@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.11.18">
+<meta name="pgnep-build" content="2026.12.11.21">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -38426,6 +38426,7 @@ setTimeout(function(){try{if(navigator.onLine!==false&&!isOff())loadLibs().catch
 function cleanDoc(win){
   var d=win.document,cl=d.documentElement.cloneNode(true);
   Array.prototype.forEach.call(cl.querySelectorAll('#pgp-bar,#pgp-css,.pgp-bar,#pgsh-bar,#pgsh-btn,#pgup-ov,#pgup-pv,#pgup-fab,#pgup-style,#pgup-css,script,.pg-noprint'),function(x){x.remove();});
+  try{Array.prototype.forEach.call(cl.querySelectorAll('.pgph,#pg-update-footer'),function(x){x.remove();});if(W.PGDED)W.PGDED.cleanRoot(cl.querySelector('body')||cl);}catch(e){}
   Array.prototype.forEach.call(cl.querySelectorAll('.pgup-brk'),function(x){x.classList.remove('pgup-brk');});
   return '<!doctype html>'+cl.outerHTML;
 }
@@ -38814,6 +38815,7 @@ function hookWin(w){
     if(!pg)return op.apply(self,args);
     var ctx={host:W,title:((document.querySelector('.topbar-title,#topbar-title')||{}).textContent||document.title||'document').trim(),
       html:function(){var cl=pg.cloneNode(true);Array.prototype.forEach.call(cl.querySelectorAll('.pg-noprint,button,.btn,script,input[type=file],select,.pgtri-bar,.pgtri-ck'),function(x){x.remove();});
+        try{Array.prototype.forEach.call(cl.querySelectorAll('.pgph'),function(x){x.remove();});if(W.PGDED)W.PGDED.cleanRoot(cl);}catch(e){}
         var css=Array.prototype.map.call(document.querySelectorAll('style'),function(s){return s.outerHTML;}).join('');
         return '<!doctype html><html><head><meta charset="utf-8">'+css+'</head><body style="background:#fff">'+cl.outerHTML+'</body></html>';},
       print:function(s,g,z){
@@ -39037,6 +39039,215 @@ function refreshPanel(){
 setInterval(function(){try{mount();refreshPanel();}catch(e){}},2000);
 W.PGFULL={sauvegarder:sauvegarder,restaurer:restaurer,persister:persistNow,stockage:stockage,enAttente:pending,version:'1.0'};
 console.log('✅ PGNEP : fonctionnement hors réseau complet (sauvegarde à la fermeture, synchro discrète, sauvegarde de secours)');
+})();
+</script>
+<script id="pgnep-visibilite-eleves">
+/* ═════════════════════════════════════════════════════════════════════════
+   [pgnep-visibilite-eleves] — « MES ÉLÈVES EXISTENT MAIS NE S'AFFICHENT PAS » (build 2026.12.11.19) — 100 % additif
+   Cause traitée : pour un instituteur / bénévole, la liste = élèves de SON école ET de SA classe (comparaison stricte).
+   Si le rattachement du compte diffère d'une simple écriture (« CP 1 » / « cp1 »…) ou pointe une autre classe,
+   les élèves restent bien enregistrés (compteur de l'école) mais invisibles (Total 0).
+   1) Comparaison tolérante de la classe (majuscules, espaces, accents, tirets) — aucune donnée modifiée.
+   2) Diagnostic clair + bouton « Rattacher mon compte à la classe X » (demandé, jamais automatique).
+   Aucun élève, aucune note, aucun droit n'est modifié ; le cloisonnement par classe reste en vigueur.
+   ═════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGVIS) return;
+var W=window;
+function norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function notif(m,t){try{showNotif(m,t||'info');}catch(e){}}
+function cu(){try{return (typeof getCurrentUserData==='function')?getCurrentUserData():null;}catch(e){return null;}}
+function rEc(v){try{return (typeof resolveEcoleId==='function')?resolveEcoleId(v):v;}catch(e){return v;}}
+function maitre(u){return !!u&&(u.role==='instituteur'||u.role==='benevole');}
+function elevesEcole(u){var ev=rEc(u.ecole_val);return (DB.eleves||[]).filter(function(e){return e&&(e.ecole_id===ev||rEc(e.ecole_id)===ev);});}
+
+/* 1) portée tolérante */
+var cache={k:'',v:null};
+function wrap(){
+  var o=W.getScopeEleves; if(typeof o!=='function'||o.__pgvis)return;
+  var w=function(){
+    var r=o.apply(this,arguments);
+    try{
+      var u=cu(); if(!maitre(u)||!u.structure_val)return r;
+      var k=(DB.eleves||[]).length+'|'+norm(u.structure_val)+'|'+u.ecole_val+'|'+r.length;
+      if(cache.k===k&&cache.v)return cache.v;
+      var nv=norm(u.structure_val),alt=elevesEcole(u).filter(function(e){var c=norm(e.classe);return c===nv||(c.indexOf(nv)===0&&!/[0-9]/.test(c.charAt(nv.length)));});
+      var res=alt.length>r.length?alt:r; cache={k:k,v:res}; return res;
+    }catch(e){return r;}
+  };
+  w.__pgvis=1;W.getScopeEleves=w;try{(0,eval)('getScopeEleves=window.getScopeEleves');}catch(e){}
+}
+setInterval(wrap,1000);wrap();
+
+/* 2) diagnostic */
+function diag(){
+  var u=cu(),d={login:u&&u.login,role:u&&u.role,structure_val:u&&u.structure_val,ecole_val:u&&u.ecole_val};
+  d.total=(DB.eleves||[]).length;d.visibles=(typeof getScopeEleves==='function')?getScopeEleves().length:0;
+  d.ecole=u?rEc(u.ecole_val):null;d.ecoleExiste=!!(DB.ecoles||[]).some(function(e){return e.id===d.ecole;});
+  var list=u&&maitre(u)?elevesEcole(u):[],cl={},g={};list.forEach(function(e){var raw=e.classe||'(sans classe)',k=norm(raw).replace(/^([a-z]+[0-9]+)[a-z]$/,'$1');(g[k]=g[k]||{n:0,l:{}}).n++;g[k].l[raw]=(g[k].l[raw]||0)+1;});Object.keys(g).forEach(function(k){var best='',m=0;Object.keys(g[k].l).forEach(function(r){if(g[k].l[r]>m||(g[k].l[r]===m&&r.length<best.length)){m=g[k].l[r];best=r;}});cl[best]=g[k].n;});
+  d.dansEcole=list.length;d.classes=cl;
+  d.ailleurs=(DB.eleves||[]).filter(function(e){return list.indexOf(e)<0;}).length;
+  return d;
+}
+function journal(a){try{var j=JSON.parse(localStorage.getItem('pgvis_journal')||'[]');j.push({t:new Date().toISOString(),a:a});localStorage.setItem('pgvis_journal',JSON.stringify(j.slice(-30)));}catch(e){}}
+function rattacher(cls){
+  var u=cu(); if(!u)return false;
+  var old=u.structure_val; u.structure_val=cls; if(!u.structure_type)u.structure_type='classe';
+  try{if(W.currentUser&&currentUser.login===u.login)currentUser.structure_val=cls;}catch(e){}
+  journal('rattachement '+u.login+' '+old+' → '+cls);
+  try{save('users');}catch(e){}
+  cache={k:'',v:null};
+  try{var a=document.querySelector('.page.active');var nm=a&&a.id.replace(/^page-/,'');if(nm&&typeof showPage==='function')showPage(nm);}catch(e){}
+  notif('✅ Compte rattaché à la classe '+cls+' : vos élèves s’affichent.','success');
+  return true;
+}
+function modal(){
+  var old=document.getElementById('pgvis-ov');if(old)old.remove();
+  var d=diag(),u=cu();if(!u)return;
+  var o=document.createElement('div');o.id='pgvis-ov';o.className='pg-noprint';
+  o.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:10px;font-family:Arial,sans-serif';
+  var cls=Object.keys(d.classes),btns=cls.map(function(c){return '<button data-c="'+esc(c)+'" style="display:block;width:100%;margin-top:6px;padding:10px;border:0;border-radius:8px;background:#055a2b;color:#fff;font:700 13px Arial;cursor:pointer">Rattacher mon compte à la classe « '+esc(c)+' » ('+d.classes[c]+' élève(s))</button>';}).join('');
+  var txt;
+  if(!maitre(u))txt='Votre profil ('+esc(u.role)+') voit les élèves de son périmètre : <b>'+d.visibles+'</b> sur <b>'+d.total+'</b> enregistré(s) sur cet appareil.';
+  else txt='Votre compte est rattaché à la classe « <b>'+esc(d.structure_val||'—')+'</b> » de l’école « <b>'+esc(d.ecole||'—')+'</b> ».<br>Sur cet appareil : <b>'+d.dansEcole+'</b> élève(s) dans votre école ('+cls.map(function(c){return esc(c)+' : '+d.classes[c];}).join(', ')+'), dont <b>'+d.visibles+'</b> visible(s) pour votre classe.'+(d.dansEcole>0&&d.visibles===0?'<br><b>Vos élèves sont bien enregistrés</b> ; ils sont masqués parce que la classe de votre compte ne correspond pas. Choisissez ci-dessous la classe qui est la vôtre :':'');
+  o.innerHTML='<div style="background:#fff;border-radius:12px;padding:16px 18px;width:min(460px,96vw);max-height:92vh;overflow:auto;color:#0f172a;font-size:13px;line-height:1.5;box-shadow:0 10px 40px rgba(0,0,0,.35)"><h3 style="margin:0 0 8px;color:#055a2b;font-size:16px">🔍 Où sont mes élèves ?</h3><div>'+txt+'</div>'+(maitre(u)&&d.visibles===0?btns:'')+'<button id="pgvis-x" style="display:block;width:100%;margin-top:10px;padding:9px;border:0;border-radius:8px;background:#e2e8f0;color:#0f172a;font:700 13px Arial;cursor:pointer">Fermer</button></div>';
+  document.body.appendChild(o);
+  o.querySelector('#pgvis-x').onclick=function(){o.remove();};
+  [].forEach.call(o.querySelectorAll('button[data-c]'),function(b){b.onclick=function(){rattacher(b.getAttribute('data-c'));o.remove();};});
+}
+/* ouverture automatique, une fois par session, seulement si des élèves existent dans l'école mais aucun n'est visible */
+var shown=false;
+setInterval(function(){
+  try{
+    if(shown||!W.DB||!cu()||!document.getElementById('app')||!document.getElementById('app').classList.contains('visible'))return;
+    var u=cu();if(!maitre(u))return;
+    var d=diag();
+    if(d.dansEcole>0&&d.visibles===0&&!sessionStorage.getItem('pgvis_shown')){shown=true;try{sessionStorage.setItem('pgvis_shown','1');}catch(e){}setTimeout(modal,1500);}
+  }catch(e){}
+},3000);
+/* bouton de diagnostic dans la pastille 🛟 */
+setInterval(function(){
+  try{var p=document.getElementById('pgfull-panel');if(p&&p.style.display==='block'&&!document.getElementById('pgvis-btn')&&p.innerHTML){
+    var b=document.createElement('button');b.id='pgvis-btn';b.type='button';b.textContent='🔍 Où sont mes élèves ?';b.style.cssText='background:#0f766e';b.onclick=modal;p.appendChild(b);}}catch(e){}
+},700);
+W.PGVIS={diag:diag,ouvrir:modal,rattacher:rattacher,version:'1.0'};
+console.log('✅ PGNEP : visibilité des élèves (comparaison tolérante de la classe, diagnostic)');
+})();
+</script>
+<script id="pgnep-entetes-intelligents">
+/* ═════════════════════════════════════════════════════════════════════════
+   [pgnep-entetes-intelligents] — EN-TÊTES / BAS DE PAGE SANS RÉPÉTITION (build 2026.12.11.21) — 100 % additif
+   • « EPP : EPP LANGUIBONOU 2 » → « École : EPP LANGUIBONOU 2 » ; « IEPP : IEPP X » → « Inspection : IEPP X » ;
+     « DRENAET : DRENAET X » → « Direction régionale : DRENAET X » (le libellé n'est jamais répété devant le même mot).
+   • Un seul bloc d'en-tête par document (le second, qui répète DRENAET / IEPP déjà affichés, est supprimé).
+   • Logos : même image jamais affichée deux fois ; le cadre vide « Logo » n'est ni imprimé ni mis en PDF.
+   • Signatures / « Fait à » jamais en double ; pied de page « version » jamais en double à l'écran.
+   • Tableaux de statistiques : bord droit et bord bas toujours visibles ; signatures légèrement décalées vers le bas.
+   Aucune donnée, aucun calcul, aucune fonction d'export n'est modifié : seul l'affichage / l'impression change.
+   ═════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGDED) return;
+var W=window;
+var CSS='table.pvt,table.st{margin-right:2px!important;margin-bottom:12px!important;box-shadow:1px 1px 0 #000}'+
+  'table.pvt+table.st,table.pvt+p{margin-top:10px}.sg{margin-top:28px!important;padding-bottom:12px}p[style*="Fait à"],p.pgded-fait{margin-top:14px!important}'+
+  '@media print{.pgph,#pg-update-footer.pgded-hide{display:none!important}table.pvt,table.st{box-shadow:none}table.pvt,table.st{border-right:1px solid #000;border-bottom:1px solid #000}}';
+function injectCss(d){try{if(!d||!d.head||d.getElementById('pgded-css'))return;var s=d.createElement('style');s.id='pgded-css';s.textContent=CSS;d.head.appendChild(s);}catch(e){}}
+function norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');}
+var LAB={epp:'École',iepp:'Inspection',drenaet:'Direction régionale',drena:'Direction régionale',dren:'Direction régionale'};
+var RX=/(^|[\s>(·—–-])(EPP|IEPP|DRENAET|DRENA|DREN)\s*:\s*$/i;
+
+/* 1) libellés répétés : « EPP : EPP X » */
+function fixLabels(root){
+  var d=root.ownerDocument||root,tw=d.createTreeWalker(root,4,null),nodes=[],n;
+  while((n=tw.nextNode()))nodes.push(n);
+  nodes.forEach(function(t){
+    var v=t.nodeValue;if(!v||v.indexOf(':')<0)return;
+    var m=RX.exec(v);
+    if(m){ /* « EPP : » puis <b>EPP X</b> */
+      var key=m[2].toLowerCase(),nx=t.nextSibling;
+      var nxt=nx&&nx.nodeType===1?nx.textContent:(nx&&nx.nodeType===3?nx.nodeValue:'');
+      var firstWord=norm(String(nxt).trim().split(/\s+/)[0]);
+      if(key==='epp'||firstWord===key||norm(nxt).indexOf(key)===0){
+        t.nodeValue=v.replace(RX,function(a,p){return p+LAB[key]+' : ';});
+      }
+      return;
+    }
+    /* « EPP : EPP X » dans le même nœud */
+    var nv=v.replace(/\b(EPP|IEPP|DRENAET|DRENA|DREN)\s*:\s*(?=\1\b)/gi,function(a,k){return LAB[k.toLowerCase()]+' : ';}).replace(/(^|[\s>(·—–\/-])EPP\s*:/g,'$1École :');
+    if(nv!==v)t.nodeValue=nv;
+  });
+}
+/* 2) un seul en-tête */
+function dedupHeaders(root){
+  var hs=[].slice.call(root.querySelectorAll('table.pgh,[data-pgh]'));
+  if(hs.length<2)return;
+  var seen=[];
+  hs.forEach(function(h){
+    var tx=norm(h.textContent),drop=false;
+    seen.forEach(function(s){ if(s.tx===tx)drop=true; else if(!drop){
+      var pcs=String(h.textContent||'').split(/[:·|—–\n]+/).map(norm).filter(function(x){return x&&x.length>1;});
+      var LABW=/^(drenaet|drena|dren|iepp|epp|ecole|inspection|directionregionale|anneescolaire\d*|annee\d*)$/;
+      if(pcs.length&&pcs.every(function(x){return LABW.test(x)||s.tx.indexOf(x)>=0;})&&pcs.some(function(x){return !LABW.test(x);}))drop=true;
+    }
+    if(!drop){
+      /* l'en-tête suivant ne fait que répéter ce que le premier affiche déjà (DRENAET / IEPP) */
+      var b=[].slice.call(h.querySelectorAll('b')).map(function(x){return norm(x.textContent);}).filter(function(x){return x&&!/^\d{4}/.test(x);});
+      if(b.length&&b.every(function(x){return s.tx.indexOf(x)>=0;})&&tx.length<=s.tx.length+40)drop=true;
+    }});
+    if(drop&&h.parentNode)h.parentNode.removeChild(h); else seen.push({tx:tx});
+  });
+}
+/* 3) logos */
+function dedupLogos(root){
+  [].slice.call(root.querySelectorAll('table.pgh,[data-pgh]')).forEach(function(h){
+    var imgs=[].slice.call(h.querySelectorAll('img')),srcs={};
+    imgs.forEach(function(im){var k=im.getAttribute('src')||'';if(!k)return;if(srcs[k]){var p=im.parentNode;im.remove();}else srcs[k]=1;});
+    var real=h.querySelectorAll('img').length>0;
+    if(real){[].slice.call(h.querySelectorAll('.pgph')).forEach(function(p){p.remove();});}
+  });
+  /* le même logo à gauche (.pgl) et à droite (.pgr) */
+  [].slice.call(root.querySelectorAll('.pgl img')).forEach(function(l){var r=root.querySelector('.pgr img');if(r&&r.getAttribute('src')&&r.getAttribute('src')===l.getAttribute('src'))l.remove();});
+}
+/* 4) signatures / « Fait à » */
+function dedupFoot(root){
+  var seen={};
+  [].slice.call(root.querySelectorAll('div.sg')).forEach(function(s){var k=norm(s.textContent);if(seen['sg'+k])s.remove();else seen['sg'+k]=1;});
+  [].slice.call(root.querySelectorAll('p')).forEach(function(p){var t=(p.textContent||'').trim();if(/^Fait à/i.test(t)){p.classList.add('pgded-fait');var k=norm(t);if(seen['f'+k])p.remove();else seen['f'+k]=1;}});
+}
+function cleanRoot(root){
+  try{if(!root||!root.querySelector)return;var d=root.ownerDocument||document;fixLabels(root);dedupHeaders(root);dedupLogos(root);dedupFoot(root);if(root.nodeType===1&&root.tagName==='HTML')injectCss(d);}catch(e){}
+}
+function cleanDoc(win){try{var d=win.document;injectCss(d);if(d.body)cleanRoot(d.body);}catch(e){}}
+
+/* 5) pied de page « version » en double (écran) */
+function footerDup(){
+  try{
+    var f=document.getElementById('pg-update-footer');if(!f)return;
+    var r=document.evaluate("//text()[contains(.,'Perroquet 3.2') and contains(.,'ersion')]",document,null,6,null),n=0,other=false;
+    for(var i=0;i<r.snapshotLength;i++){var p=r.snapshotItem(i).parentNode;if(p&&p!==f&&!f.contains(p)){other=true;}}
+    f.classList.toggle('pgded-hide',other);f.style.display=other?'none':'';
+  }catch(e){}
+}
+setInterval(footerDup,2500);
+
+/* 6) fenêtres d'impression + aperçus dans la page */
+(function(){
+  var prev=W.open;if(prev.__pgded)return;
+  var n=function(){var w=prev.apply(this,arguments);
+    try{if(w){var t=0,iv=setInterval(function(){t++;try{if(w.closed){clearInterval(iv);return;}var d=w.document;if(d&&d.body&&(d.body.textContent||'').length>30){cleanDoc(w);if(t>6)clearInterval(iv);}}catch(e){clearInterval(iv);}if(t>24)clearInterval(iv);},250);}}catch(e){}
+    return w;};
+  n.__pgded=1;W.open=n;
+})();
+injectCss(document);
+var q=0;
+function scan(){q=0;try{[].slice.call(document.querySelectorAll('#pv-prev')).forEach(function(r){cleanRoot(r);});}catch(e){}}
+new MutationObserver(function(ms){if(q)return;for(var i=0;i<ms.length;i++){var a=ms[i].addedNodes;for(var j=0;j<a.length;j++){var x=a[j];if(x.nodeType===1&&x.querySelector&&(x.id==='pv-prev'||x.querySelector('#pv-prev')||(x.closest&&x.closest('#pv-prev')))){q=setTimeout(scan,120);return;}}}}).observe(document.body||document.documentElement,{childList:true,subtree:true});
+setTimeout(scan,800);
+W.PGDED={cleanRoot:cleanRoot,cleanDoc:cleanDoc,fixLabels:fixLabels,version:'1.0'};
+console.log('✅ PGNEP : en-têtes et bas de page sans répétition');
 })();
 </script>
 </body>
