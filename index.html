@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.13.28">
+<meta name="pgnep-build" content="2026.12.13.30">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -16515,9 +16515,9 @@ if ('serviceWorker' in navigator) {
     var changed = false;
     ecoles().forEach(function (e) {
       var d = (e.drena || '').trim();
-      if (d && !DB.drenaets.some(function (x) { return norm(x.nom) === norm(d); })) { DB.drenaets.push({ id: gid('dr'), nom: d, code: '' }); changed = true; }
+      if (d && !(window.PGDEL && PGDEL.dead('dr', d)) && !DB.drenaets.some(function (x) { return norm(x.nom) === norm(d); })) { DB.drenaets.push({ id: gid('dr'), nom: d, code: '' }); changed = true; }
       var i = (e.iepp || '').trim();
-      if (i && !DB.iepps.some(function (x) { return norm(x.nom) === norm(i); })) { DB.iepps.push({ id: gid('ie'), nom: i, code: '', drena: (e.drena || '').trim() }); changed = true; }
+      if (i && !(window.PGDEL && PGDEL.dead('ie', i)) && !DB.iepps.some(function (x) { return norm(x.nom) === norm(i); })) { DB.iepps.push({ id: gid('ie'), nom: i, code: '', drena: (e.drena || '').trim() }); changed = true; }
     });
     if (changed) persist();
   }
@@ -17573,7 +17573,7 @@ window.affRepApplyPreconcu = affRepApplyPreconcu;
       if(!key) return;
       var rid = (typeof resolveEcoleId==='function') ? resolveEcoleId(key) : key;
       var exists = DB.ecoles.some(function(e){ return e.id===rid || e.id===key; });
-      if(exists) return;
+      if(exists||(window.PGDEL&&PGDEL.ecoleSupprimee(rid,key))) return;
       // Récupérer un libellé + DRENAET/IEPP depuis un élève de l'école si possible
       var samp = (DB.eleves||[]).find(function(e){ return e.ecole_id===key || e.ecole_id===rid; }) || {};
       var nom  = u.nom_ecole || samp.nom_ecole || u.ecole_nom || key;
@@ -35275,8 +35275,9 @@ function capture(){
 }
 function refreshClones(){
   var d=DBo(); if(!d||!Array.isArray(d.notes)) return; var ch=false;
+  var __nm={}; d.notes.forEach(function(x){ if(x&&x.id!=null&&!(String(x.id) in __nm)) __nm[String(x.id)]=x; });
   Object.keys(OUT).forEach(function(id){
-    var cur=null; for(var i=0;i<d.notes.length;i++){ if(d.notes[i]&&String(d.notes[i].id)===id){ cur=d.notes[i]; break; } }
+    var cur=__nm[id]||null;
     if(cur){ var s=sig(cur); if(sig(OUT[id].rec)!==s){ OUT[id].rec=clone(cur); ch=true; } }
   });
   if(ch) persist();
@@ -37287,11 +37288,11 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
   var b=$('pgnep-upd');if(!b||b.__pgsd)return;b.__pgsd=1;
   var ver=b.getAttribute('data-version')||'';
   var s=$('pgnep-upd-s');if(s)s.remove();             /* supprime le compte à rebours qui rechargeait seul la page */
-  var t=b.querySelector('.u-t');if(t)t.innerHTML='🔄 <b>Nouvelle version disponible'+(ver?' ('+ver+')':'')+'.</b><br><span>Vous pouvez continuer à travailler.</span>';
+  var t=b.querySelector('.u-t');if(t)t.innerHTML='🔄 <b>Nouvelle version disponible'+(ver?' ('+ver+')':'')+'.</b><br><span>Vous pouvez continuer à travailler. <i>« Plus tard » : l’avis reviendra à la prochaine ouverture. « Annuler » : on ne vous le redemande plus pour cette version.</i></span>';
   var later=b.querySelector('.u-later'),go=b.querySelector('.u-go');
   if(later){later.textContent='Annuler';}
-  if(go){var pl=document.createElement('button');pl.className='u-later';pl.textContent='Plus tard';pl.onclick=function(){log('mise à jour reportée '+ver);b.remove();};go.parentNode.insertBefore(pl,later||null);}
-  setTimeout(function(){if(b.parentNode&&!W.__pgnepReloading){log('annonce mise à jour masquée '+ver);b.remove();}},12000);
+  if(go){var pl=document.createElement('button');pl.className='u-later';pl.textContent='Plus tard';pl.title='Reporter : l’avis revient à la prochaine ouverture';pl.onclick=function(){log('mise à jour reportée '+ver);b.remove();};go.parentNode.insertBefore(pl,later||null);}
+  setTimeout(function(){if(b.parentNode&&!W.__pgnepReloading){log('annonce mise à jour masquée '+ver);b.remove();}},30000);
  }).observe(document.body,{childList:true});
 
  /* ───── tombeaux durables (écoles, notes, corbeille) ───── */
@@ -38440,13 +38441,15 @@ function lighten(d){
   Array.prototype.forEach.call(imgs,function(im){
     jobs.push(new Promise(function(ok){
       function go(){ try{
-        var nw=im.naturalWidth,nh=im.naturalHeight; if(!nw||!nh){ok();return;}
+        var nw=im.naturalWidth,nh=im.naturalHeight; if(!nw||!nh){nul();return;}
         var big=nw>1000||(im.src||'').length>300000; if(!big){ok();return;}
         var k=Math.min(1,1000/Math.max(nw,nh)),c=d.createElement('canvas');c.width=Math.round(nw*k);c.height=Math.round(nh*k);
         var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);
         im.src=c.toDataURL('image/jpeg',0.8);
       }catch(e){} ok(); }
-      if(im.complete) go(); else {im.onload=go;im.onerror=function(){ok();};setTimeout(ok,2500);}
+      var rem=/^https?:/i.test(im.getAttribute('src')||'');
+      function nul(){try{if(!im.naturalWidth){im.removeAttribute('srcset');im.src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';}}catch(e){}ok();}
+      if(im.complete) go(); else if(rem&&navigator.onLine===false){nul();} else {im.onload=go;im.onerror=nul;setTimeout(nul,rem?1500:2500);}
     }));
   });
   return Promise.all(jobs);
@@ -38561,6 +38564,7 @@ function makePdf(host,html,s,onProg,keep,tok){
   return loadLibs().then(function(){return frameFor(host,html,s);}).then(function(F){
     var p=plan(F,s),g=F.g,d=F.d,pdf=new W.jspdf.jsPDF({orientation:g.ori==='L'?'landscape':'portrait',unit:'mm',format:[g.pw,g.ph],compress:true});
     var total=p.pages.length,i=0;
+    try{var __fg=d.createDocumentFragment();Array.prototype.slice.call(d.body.childNodes).forEach(function(n){var tg=(n.nodeName||'').toUpperCase();if(tg==='STYLE'||tg==='LINK'||tg==='SCRIPT')return;__fg.appendChild(n);});F.__frag=__fg;}catch(e){}
     function stage(pg){
       var wrap=d.createElement('div');wrap.style.cssText='position:absolute;left:0;top:0;width:'+g.cw+'px;height:'+g.ch+'px;overflow:hidden;background:#fff';
       var inn=d.createElement('div');inn.style.cssText='width:'+F.iw+'px;transform:scale('+F.z+');transform-origin:0 0;background:#fff';
@@ -38597,7 +38601,7 @@ function makePdf(host,html,s,onProg,keep,tok){
       if(tok&&tok.stop){try{F.fr.remove();}catch(e){}throw new Error('annulé');}
       var pg=p.pages[i];pg.last=(i===total-1);
       var el=stage(pg);
-      return W.html2canvas(el,{scale:q.sc,backgroundColor:'#ffffff',useCORS:true,logging:false,windowWidth:g.cw+20}).then(function(cv){
+      return W.html2canvas(el,{scale:q.sc,backgroundColor:'#ffffff',useCORS:true,logging:false,imageTimeout:3000,windowWidth:g.cw+20}).then(function(cv){
         var img=cv.toDataURL('image/jpeg',q.q);if(keep)keep.push(img);
         if(i>0)pdf.addPage([g.pw,g.ph],g.ori==='L'?'landscape':'portrait');
         pdf.addImage(img,'JPEG',g.m,g.mt,g.cw/MM,g.ch/MM,undefined,'FAST');
@@ -39554,9 +39558,8 @@ function tick(force){
   try{
     if(!user()||!ready())return;
     wrapOpen();
-    if(restore()||adopt())afterChange();
-    backup();
     var now=Date.now();
+    if(force||!W.__mfH||now-W.__mfH>30000){W.__mfH=now;if(restore()||adopt())afterChange();backup();}
     if(force||now-last>60000){last=now;if(navigator.onLine!==false)pull();}
   }catch(e){}
 }
@@ -39568,6 +39571,154 @@ console.log('✅ PGNEP : matières et barèmes personnalisés respectés (fiches
 })();
 </script>
 
+<script id="pgnep-suppression-garantie">
+/* ══════════════════════════════════════════════════════════════════════════
+   [pgnep-suppression-garantie] — SUPPRESSIONS DÉFINITIVES + ALLÈGEMENT  (build .29)
+   100 % additif. Rien n'est effacé en dehors de ce que l'utilisateur supprime lui-même.
+   1) IEPP / DRENAET supprimés : mémorisés par nom, ils ne sont plus recréés à partir des écoles.
+   2) École supprimée : plus recréée automatiquement pour le compte directeur/instituteur lié.
+   3) Boîte de confirmation bloquée par le navigateur (Android, tablettes) : confirmation de
+      remplacement, la suppression s'exécute ensuite normalement.
+   4) Frein : quand le serveur refuse toutes les écritures (42501), on n'envoie plus des milliers
+      de requêtes vouées à l'échec (cause de lenteurs) ; une seule requête-test toutes les 90 s.
+   5) Allègement : copie miroir IndexedDB espacée (sauf fermeture/arrière-plan).
+   Retirer ce <script> suffit pour revenir au comportement précédent.
+   ══════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGDEL) return;
+var W=window, RK='pgnep_reg_dead';
+function norm(s){return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();}
+function lsj(k,d){try{return JSON.parse(localStorage.getItem(k)||'')||d;}catch(e){return d;}}
+function notif(m,t){try{if(typeof showNotif==='function')showNotif(m,t||'info');}catch(e){}}
+function DBo(){try{return W.DB||null;}catch(e){return null;}}
+
+/* ── 1) mémoire des fiches IEPP/DRENAET supprimées ── */
+function dead(kind,nom){var d=lsj(RK,{});return !!d[kind+'|'+norm(nom)];}
+function markDead(kind,nom){var d=lsj(RK,{});d[kind+'|'+norm(nom)]=Date.now();try{localStorage.setItem(RK,JSON.stringify(d));}catch(e){}}
+function undead(kind,nom){var d=lsj(RK,{}),k=kind+'|'+norm(nom);if(d[k]){delete d[k];try{localStorage.setItem(RK,JSON.stringify(d));}catch(e){}}}
+function ecoleSupprimee(){
+  try{var ids=[].slice.call(arguments);if(!W.PGDUR||!PGDUR.isTomb)return false;
+    return ids.some(function(i){return i!=null&&PGDUR.isTomb('ecoles',String(i));});}catch(e){return false;}
+}
+
+/* ── 3) confirmation bloquée : détection puis boîte de remplacement ── */
+var blocked=false, force=false, oc=W.confirm;
+W.confirm=function(m){
+  if(force){force=false;return true;}
+  var t0=(W.performance&&performance.now)?performance.now():Date.now(), r;
+  try{r=oc.call(W,m);}catch(e){r=false;}
+  var dt=((W.performance&&performance.now)?performance.now():Date.now())-t0;
+  if(r===false&&dt<80){blocked=String(m||'');}
+  return r;
+};
+function ask(msg,ok){
+  var o=document.createElement('div');
+  o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:14px;font-family:system-ui,sans-serif';
+  var b=document.createElement('div');
+  b.style.cssText='background:#fff;color:#111;max-width:420px;width:100%;border-radius:12px;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.4);font-size:15px;line-height:1.4;white-space:pre-line';
+  b.textContent=msg;
+  var r=document.createElement('div');r.style.cssText='display:flex;gap:10px;margin-top:14px;justify-content:flex-end';
+  var n=document.createElement('button'),y=document.createElement('button');
+  n.type=y.type='button';n.textContent='Annuler';y.textContent='Confirmer';
+  n.style.cssText='padding:10px 16px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:8px;font-size:15px';
+  y.style.cssText='padding:10px 16px;border:0;background:#dc2626;color:#fff;border-radius:8px;font-size:15px;font-weight:600';
+  n.onclick=function(){o.remove();};
+  y.onclick=function(){o.remove();ok();};
+  r.appendChild(n);r.appendChild(y);b.appendChild(r);o.appendChild(b);document.body.appendChild(o);
+}
+function guard(name){
+  var f=W[name]; if(typeof f!=='function'||f.__pgdel) return;
+  var w=function(){
+    var a=arguments,self=this;blocked=false;
+    var r=f.apply(self,a);
+    if(blocked){
+      var m=blocked;blocked=false;
+      ask(m,function(){force=true;try{var rr=f.apply(self,a);if(rr&&rr.catch)rr.catch(function(){});}catch(e){console.warn(e);}force=false;});
+      return;
+    }
+    return r;
+  };
+  w.__pgdel=1;W[name]=w;try{(0,eval)(name+'=window.'+name);}catch(e){}
+}
+var GUARD=['deleteEleve','deleteEcole','supprimerDefinitif','deleteSelectedEleves','deleteCompte','deleteNote','regDelete','delComposition','viderCorbeille'];
+
+/* suppression d'IEPP/DRENAET : on retient le nom supprimé */
+function wrapReg(){
+  var f=W.regDelete; if(typeof f!=='function'||f.__pgdelr) return;
+  var w=function(id){
+    var d=DBo(),rec=null,kind=null;
+    try{ if(d){ (d.drenaets||[]).forEach(function(x){if(x&&x.id===id){rec=x;kind='dr';}}); (d.iepps||[]).forEach(function(x){if(x&&x.id===id){rec=x;kind='ie';}}); } }catch(e){}
+    var had=rec&&dead(kind,rec.nom);
+    if(rec) markDead(kind,rec.nom);                       /* AVANT : l'écran se redessine (et reconstitue la liste) pendant la suppression */
+    var r;
+    try{ r=f.apply(this,arguments); }catch(e){ if(rec&&!had) undead(kind,rec.nom); throw e; }
+    try{ if(rec&&!had){ var d2=DBo(),still=(d2&&(kind==='dr'?d2.drenaets:d2.iepps))||[]; if(still.some(function(x){return x&&x.id===id;})) undead(kind,rec.nom); } }catch(e){}
+    return r;
+  };
+  w.__pgdelr=1;w.__pgdel=0;W.regDelete=w;
+  var s=W.regEditSave;
+  if(typeof s==='function'&&!s.__pgdelr){
+    var w2=function(){
+      try{ var t=(document.getElementById('reg-edit-title')||{}).textContent||''; var nom=(document.getElementById('reg-edit-nom')||{}).value||'';
+        if(/^Ajouter/i.test(t)&&nom.trim()){ undead('dr',nom); undead('ie',nom); } }catch(e){}
+      return s.apply(this,arguments);
+    };
+    w2.__pgdelr=1;W.regEditSave=w2;
+  }
+}
+
+/* ── 4) frein sur les refus répétés du serveur ── */
+var br={n:0,until:0,gap:90000,probe:false};
+function wrapBreaker(){
+  var S=W.PGSB; if(!S||typeof S.write!=='function'||S.write.__pgbr) return false;
+  var o=S.write;
+  var w=function(rec){
+    var now=Date.now();
+    if(br.until&&now<br.until){ var e=new Error('droits refusés (frein actif)');e.code='42501';return Promise.reject(e); }
+    return o.apply(this,arguments).then(function(v){
+      if(br.n||br.until){ br.n=0;br.until=0;br.gap=90000; setTimeout(function(){try{if(W.PGSYNC&&PGSYNC.flush)PGSYNC.flush(false);}catch(e){}},500); }
+      return v;
+    },function(e){
+      var c=String((e&&(e.code||e.message))||'');
+      if(/42501|permission denied/i.test(c)){ br.n++; if(br.n>=3){ br.until=Date.now()+br.gap; br.gap=Math.min(br.gap*2,600000); } }
+      else if(!/timeout|fetch|network/i.test(c)){ /* autre erreur : pas de frein */ }
+      throw e;
+    });
+  };
+  w.__pgbr=1; w.__pgdur=o.__pgdur; S.write=w; return true;
+}
+
+/* ── 5) miroir IndexedDB espacé (sauf fermeture / arrière-plan) ── */
+var lastM={};
+function wrapMiroir(){
+  var C=W.PGCONS; if(!C||typeof C.miroir!=='function'||C.miroir.__pgdel) return;
+  var o=C.miroir;
+  var w=function(col){
+    var now=Date.now();
+    if(!document.hidden&&lastM[col]&&now-lastM[col]<240000) return;
+    lastM[col]=now; return o.apply(this,arguments);
+  };
+  w.__pgdel=1; C.miroir=w;
+}
+
+function wrapFlush(){
+  var P=W.PGSYNC; if(!P||typeof P.flush!=='function'||P.flush.__pgdel) return;
+  var o=P.flush;
+  var w=function(force){ if(force===true){ br.until=0; br.n=0; br.gap=90000; } return o.apply(this,arguments); };
+  w.__pgdel=1; P.flush=w;
+}
+W.addEventListener('online',function(){br.until=0;br.n=0;br.gap=90000;});
+function tick(){
+  try{ wrapFlush(); wrapReg(); GUARD.forEach(guard); wrapBreaker(); wrapMiroir(); }catch(e){}
+}
+var n=0,iv=setInterval(function(){n++;tick();if(n>60)clearInterval(iv);},1000);
+setInterval(tick,5000);
+W.addEventListener('pagehide',function(){lastM={};});
+W.PGDEL={guard:guard,dead:dead,undead:undead,ecoleSupprimee:ecoleSupprimee,frein:function(){return {echecs:br.n,jusqua:br.until};},reset:function(){br.until=0;br.n=0;br.gap=90000;},version:'1.0'};
+console.log('✅ PGNEP : suppressions garanties (IEPP/DRENAET/école), confirmation de secours, frein serveur');
+})();
+</script>
 <script id="pgnep-synchro-perimetre">
 /* ═════════════════════════════════════════════════════════════════════════
    [pgnep-synchro-perimetre] — MESSAGES DE SYNCHRO DE MASSE RÉSERVÉS AU SUPER ADMINISTRATEUR (build 2026.12.11.25) — 100 % additif
