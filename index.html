@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.13.30">
+<meta name="pgnep-build" content="2026.12.13.33">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -37268,13 +37268,26 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
  function reporter(){
   show('📴 Connexion indisponible. Synchronisation reportée.',[['Réessayer plus tard',function(){close();if(!retried){retried=true;setTimeout(demarrage,120000);}} ],['Annuler',close]],10000);
  }
+ /* ── une seule annonce par lot de données : « Annuler » = ne plus proposer ce lot ; « Plus tard » = une seule fois, à la prochaine ouverture ; ensuite, seulement les NOUVELLES données ── */
+ function lsg(k){try{return +localStorage.getItem(k)||0;}catch(e){return 0;}}
+ function lss(k,v){try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,String(v));}catch(e){}}
+ function hh(x){var h=5381,i;for(i=0;i<x.length;i++)h=((h<<5)+h+x.charCodeAt(i))|0;return (h>>>0).toString(36);}
+ function seenGet(k){try{return new Set((localStorage.getItem(k)||'').split(',').filter(Boolean));}catch(e){return new Set();}}
+ function fresh(k){var q=[];try{q=(W.PGSYNC&&W.PGSYNC._Q)?Array.from(W.PGSYNC._Q.values()):[];}catch(e){}var sn=seenGet(k||'pgnep_sync_seen'),hs=[],n=0;q.forEach(function(r){var h=hh(String(r.k||'')+'|'+String(r.s||r.op||''));hs.push(h);if(!sn.has(h))n++;});return {n:n,hs:hs,sn:sn};}
+ function marquer(f,k){try{k=k||'pgnep_sync_seen';var a=Array.from(f.sn).concat(f.hs.filter(function(h){return !f.sn.has(h);}));localStorage.setItem(k,a.slice(-20000).join(','));}catch(e){}}
  function demarrage(){
   reachable().then(function(ok){
-   if(!ok){log('démarrage : connexion indisponible');reporter();return;}
-   var n=pend();log('démarrage : connexion bonne, '+n+' en attente');
-   if(!n)return;                                   /* rien à envoyer : aucune notification */
-   var left=6,b=show('☁️ Connexion bonne. <span id="pgsd-n">Synchronisation automatique dans '+left+' s</span> · '+n+' élément(s) en attente',[['Synchroniser maintenant',function(){clearInterval(iv);lancer();},1],['Annuler',function(){clearInterval(iv);log('synchronisation annulée par l’utilisateur');close();}]]);
-   var iv=setInterval(function(){if(!$('pgsd-n')){clearInterval(iv);return;}left--;if(left<=0){clearInterval(iv);lancer();}else $('pgsd-n').textContent='Synchronisation automatique dans '+left+' s';},1000);
+   var f=fresh();
+   if(!ok){log('démarrage : connexion indisponible');var fo=fresh('pgnep_sync_offs');if(fo.n){marquer(fo,'pgnep_sync_offs');reporter();}return;}
+   log('démarrage : connexion bonne, '+f.n+' nouvelle(s) donnée(s) à proposer, '+pend()+' en attente');
+   if(!f.n)return;                                 /* rien de nouveau : aucune notification */
+   var left=6,post=lsg('pgnep_sync_post'),iv=null;
+   function go(){clearInterval(iv);marquer(f);lss('pgnep_sync_post',null);lancer();}
+   var btns=[['Synchroniser maintenant',go,1]];
+   if(post<1)btns.push(['Plus tard',function(){clearInterval(iv);lss('pgnep_sync_post',1);log('synchronisation reportée à la prochaine ouverture');close();}]);
+   btns.push(['Annuler',function(){clearInterval(iv);marquer(f);lss('pgnep_sync_post',null);log('synchronisation annulée par l’utilisateur');close();}]);
+   show('☁️ Connexion bonne. <span id="pgsd-n">Synchronisation automatique dans '+left+' s</span> · '+f.n+' nouvelle(s) donnée(s) en attente',btns);
+   iv=setInterval(function(){if(!$('pgsd-n')){clearInterval(iv);return;}left--;if(left<=0){go();}else $('pgsd-n').textContent='Synchronisation automatique dans '+left+' s';},1000);
   });
  }
  /* une seule vérification par démarrage, après la connexion de l'utilisateur */
@@ -39717,6 +39730,84 @@ setInterval(tick,5000);
 W.addEventListener('pagehide',function(){lastM={};});
 W.PGDEL={guard:guard,dead:dead,undead:undead,ecoleSupprimee:ecoleSupprimee,frein:function(){return {echecs:br.n,jusqua:br.until};},reset:function(){br.until=0;br.n=0;br.gap=90000;},version:'1.0'};
 console.log('✅ PGNEP : suppressions garanties (IEPP/DRENAET/école), confirmation de secours, frein serveur');
+})();
+</script>
+<script id="pgnep-menu-parametres">
+/* ══════════════════════════════════════════════════════════════════════════
+   [pgnep-menu-parametres] — MENU « ⚙️ PARAMÈTRES » (build .33) — 100 % additif
+   • La pastille flottante 🛟 (et son panneau) est masquée pour TOUT LE MONDE.
+   • Le menu « ⚙️ Paramètres » est ajouté tout en bas du groupe Administration du menu latéral,
+     visible uniquement pour le Super Administrateur et les Correspondants.
+   • Il ne garde que : Synchroniser maintenant · Sauvegarde de secours (chiffrée) · Restaurer une sauvegarde.
+   Les fonctions existantes (PGFULL, PGSYNC, PGOFF) sont réutilisées telles quelles ; aucune donnée n'est modifiée.
+   Retirer ce <script> pour revenir à la pastille d'origine.
+   ══════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGPAR) return;
+var W=window;
+function $(i){return document.getElementById(i);}
+function me(){try{return (0,eval)('typeof currentUser!=="undefined"?currentUser:null');}catch(e){return null;}}
+function permis(){return !!me();}
+function online(){return navigator.onLine!==false;}
+function pend(){try{return W.PGFULL&&PGFULL.enAttente?(PGFULL.enAttente()||0):0;}catch(e){return 0;}}
+var st=document.createElement('style');
+st.textContent='#pgfull-dot,#pgfull-panel{display:none!important}'+
+ '#pgpar-ov{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100050;display:flex;align-items:center;justify-content:center;padding:12px}'+
+ '#pgpar-box{background:#fff;color:#0f172a;border-radius:14px;max-width:380px;width:100%;padding:16px;font:14px Arial,sans-serif;box-shadow:0 12px 40px rgba(0,0,0,.4);max-height:90vh;overflow:auto}'+
+ '#pgpar-box h3{margin:0 0 8px;font-size:16px}#pgpar-box .g{color:#475569;font-size:12.5px;line-height:1.5}'+
+ '#pgpar-box button{display:block;width:100%;margin-top:8px;padding:11px;border:0;border-radius:9px;font:700 14px Arial;color:#fff;cursor:pointer}'+
+ '#pgsd{left:auto!important;right:64px!important;bottom:12px!important;transform:none!important;width:auto!important;max-width:min(330px,72vw)!important;padding:6px 10px!important;font-size:11.5px!important;line-height:1.35!important;border-radius:10px!important;gap:5px!important;box-shadow:0 4px 14px rgba(0,0,0,.3)!important}'+
+ '#pgsd button{padding:4px 8px!important;font-size:11px!important;border-radius:7px!important}'+
+ '@media print{#pgpar-ov,#pgsd{display:none!important}}';
+document.head.appendChild(st);
+function ask(m){try{return W.prompt(m)||'';}catch(e){return '';}}
+function dl(b,n){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=n;document.body.appendChild(a);a.click();setTimeout(function(){a.remove();URL.revokeObjectURL(a.href);},4000);}
+function ouvrir(){
+  if($('pgpar-ov'))return;
+  var o=document.createElement('div');o.id='pgpar-ov';o.className='pg-noprint';
+  o.innerHTML='<div id="pgpar-box"><h3>⚙️ Paramètres</h3><div class="g" id="pgpar-info">…</div>'+
+   '<button id="pgpar-sync" style="background:#2563eb">🔄 Synchroniser maintenant</button>'+
+   '<button id="pgpar-bak" style="background:#055a2b">💾 Sauvegarde de secours (chiffrée)</button>'+
+   '<button id="pgpar-res" style="background:#7c3aed">♻️ Restaurer une sauvegarde</button>'+
+   '<input type="file" id="pgpar-file" accept=".pgbak,application/octet-stream" style="display:none">'+
+   '<div class="g" id="pgpar-msg" style="margin-top:8px"></div>'+
+   '<button id="pgpar-x" style="background:#e2e8f0;color:#0f172a">Fermer</button></div>';
+  document.body.appendChild(o);
+  function msg(t){var m=$('pgpar-msg');if(m)m.textContent=t;}
+  function info(){var n=pend(),last=+localStorage.getItem('pgfull_last')||0;
+    $('pgpar-info').innerHTML='<b>'+(online()?'🟢 En ligne':'📴 Hors connexion')+'</b><br>'+(n>0?n+' opération(s) enregistrée(s) sur cet appareil, en attente d’envoi.':'Tout est enregistré et synchronisé.')+(last?'<br>Dernière synchro : '+new Date(last).toLocaleString('fr-FR'):'');}
+  info();var iv=setInterval(function(){if(!$('pgpar-ov')){clearInterval(iv);return;}info();},2000);
+  $('pgpar-x').onclick=function(){o.remove();};
+  o.addEventListener('click',function(e){if(e.target===o)o.remove();});
+  $('pgpar-sync').onclick=function(){
+    if(!online()){msg('Hors connexion : la synchronisation se fera au retour du réseau.');return;}
+    try{if(W.PGSYNC&&PGSYNC.flush)PGSYNC.flush(true);}catch(e){}
+    try{if(W.PGOFF&&PGOFF.flush)PGOFF.flush(true);}catch(e){}
+    try{localStorage.setItem('pgfull_last',String(Date.now()));}catch(e){}
+    msg('🔄 Synchronisation lancée…');setTimeout(info,1500);};
+  $('pgpar-bak').onclick=function(){
+    if(!W.PGFULL||!PGFULL.sauvegarder){msg('Sauvegarde indisponible.');return;}
+    var pw=ask('Choisissez un mot de passe pour chiffrer la sauvegarde (6 caractères minimum). Conservez-le : il sera demandé pour restaurer.');if(!pw)return;
+    PGFULL.sauvegarder(pw).then(function(b){dl(b,'PERROQUET-sauvegarde-'+new Date().toISOString().slice(0,10)+'.pgbak');msg('✅ Sauvegarde créée ('+Math.round(b.size/1024)+' Ko).');},function(e){msg('⚠️ '+e.message);});};
+  $('pgpar-res').onclick=function(){$('pgpar-file').click();};
+  $('pgpar-file').onchange=function(){var f=this.files&&this.files[0];if(!f)return;var pw=ask('Mot de passe de la sauvegarde :');if(!pw)return;
+    if(!W.PGFULL||!PGFULL.restaurer){msg('Restauration indisponible.');return;}
+    PGFULL.restaurer(f,pw).then(function(r){msg('✅ Restauration vérifiée : '+r.ajoutes+' ajouté(s), '+r.maj+' mis à jour, '+r.ignores+' ignoré(s) (supprimés ou plus anciens).');},function(e){msg('⚠️ '+e.message);});};
+}
+function placer(){
+  var it=$('nav-parametres'),ok=permis();
+  var ec=$('nav-ecoles'),g=ec&&ec.parentNode;
+  if(!g){return;}
+  if(!ok){if(it)it.style.display='none';return;}
+  if(!it){it=document.createElement('div');it.className='nav-item';it.id='nav-parametres';
+    it.innerHTML='<span class="nav-icon">⚙️</span> Paramètres';it.onclick=function(){try{var sb=document.querySelector('.sidebar');if(sb)sb.classList.remove('lp-open');var ov=document.querySelector('.lp-active');if(ov)ov.classList.remove('lp-active');}catch(e){}ouvrir();};}
+  it.style.display='';
+  if(g.lastElementChild!==it)g.appendChild(it);                 /* toujours tout en bas du groupe */
+}
+setInterval(function(){try{if(!document.hidden)placer();}catch(e){}},3000);
+W.PGPAR={ouvrir:ouvrir,permis:permis,version:'1.0'};
+console.log('✅ PGNEP : menu Paramètres (synchronisation, sauvegarde, restauration)');
 })();
 </script>
 <script id="pgnep-synchro-perimetre">
