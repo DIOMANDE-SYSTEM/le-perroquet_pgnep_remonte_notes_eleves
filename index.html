@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.14.35">
+<meta name="pgnep-build" content="2026.12.14.42">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -4243,7 +4243,7 @@ function renderEleves() {
       <td><strong>${e.nom}</strong> ${e.prenoms}</td>
       <td><span class="badge ${e.sexe==='F'?'badge-orange':'badge-bleu'}">${e.sexe==='F'?'F':'M'}</span></td>
       <td><span class="badge badge-vert">${e.classe}</span></td>
-      <td class="hide-sm" style="font-size:12px;">${e.ddn||'—'}</td>
+      <td class="hide-sm" style="font-size:12px;">${(window.pgBirth?pgBirth(e):(e.ddn||'—'))}</td>
       <td style="font-size:12px;">${ec?ec.nom:'—'}</td>
       <td style="font-weight:700;font-size:12px;color:${rangColor};">${rangTxt}</td>
       <td style="font-size:11px;font-weight:600;color:${passage.moy!==null?passage.color:'var(--text3)'};">${passage.label}${passage.moy!==null?' ('+passage.moy+'/20)':''}</td>
@@ -4332,7 +4332,7 @@ function viewEleve(idx) {
       <div><strong>Matricule :</strong> ${e.matricule}</div>
       <div><strong>Classe :</strong> ${e.classe}</div>
       <div><strong>Sexe :</strong> ${e.sexe==='F'?'Féminin':'Masculin'}</div>
-      <div><strong>Naissance :</strong> ${e.ddn||'—'}</div>
+      <div><strong>Naissance :</strong> ${window.pgDate?pgDate(e.ddn):(e.ddn||'—')}</div>
       <div><strong>Lieu :</strong> ${e.lieu||'—'}</div>
       <div><strong>École :</strong> ${ec?ec.nom:'—'}</div>
     </div>
@@ -5389,7 +5389,7 @@ function genBulletin() {
         <div class="bi-row"><span class="bi-label">Prénoms :</span><span class="bi-val">${el.prenoms}</span></div>
         <div class="bi-row"><span class="bi-label">Matricule :</span><span class="bi-val">${el.matricule}</span></div>
         <div class="bi-row"><span class="bi-label">Classe :</span><span class="bi-val">${el.classe}</span></div>
-        <div class="bi-row"><span class="bi-label">Date naiss. :</span><span class="bi-val">${el.ddn||'—'}</span></div>
+        <div class="bi-row"><span class="bi-label">Né(e) le :</span><span class="bi-val">${(window.pgBirth?pgBirth(el):(el.ddn||'—'))}</span></div>
         <div class="bi-row"><span class="bi-label">Sexe :</span><span class="bi-val">${el.sexe==='F'?'Féminin':'Masculin'}</span></div>
       </div>
 
@@ -7884,7 +7884,7 @@ function printBulletinDFA() {
   <div class="info-row"><span class="info-label">Matricule :</span><span class="info-val">${el.matricule || '—'}</span></div>
   <div class="info-row"><span class="info-label">Prénoms :</span><span class="info-val">${el.prenoms}</span></div>
   <div class="info-row"><span class="info-label">Classe :</span><span class="info-val">${el.classe}</span></div>
-  <div class="info-row"><span class="info-label">Date naiss. :</span><span class="info-val">${el.ddn || '—'}</span></div>
+  <div class="info-row"><span class="info-label">Né(e) le :</span><span class="info-val">${(window.pgBirth?pgBirth(el):(el.ddn||'—'))}</span></div>
   <div class="info-row"><span class="info-label">Sexe :</span><span class="info-val">${el.sexe === 'F' ? 'Féminin' : 'Masculin'}</span></div>
 </div>
 
@@ -8044,7 +8044,7 @@ async function exportBulletinWord() {
           mkCell('Classe : '+el.classe,    {w:4600,bold:true,size:22,color:VERT}),
         ]}),
         new TableRow({children:[
-          mkCell('Date naiss. : '+(el.ddn||'—'), {w:4600,size:20}),
+          mkCell('Né(e) le : '+(window.pgBirth?pgBirth(el):(el.ddn||'—')), {w:4600,size:20}),
           mkCell('Sexe : '+(el.sexe==='F'?'Féminin':'Masculin'), {w:4600,size:20}),
         ]}),
       ]
@@ -8319,7 +8319,7 @@ function renderDashListe() {
                 <td style="padding:6px 10px;text-align:center;color:var(--text3);">${i+1}</td>
                 <td style="padding:6px 10px;font-weight:600;">${e.nom} ${e.prenoms}</td>
                 <td style="padding:6px 10px;text-align:center;"><span class="badge ${e.sexe==='F'?'badge-orange':'badge-bleu'}">${e.sexe}</span></td>
-                <td style="padding:6px 10px;text-align:center;">${e.ddn||'—'}</td>
+                <td style="padding:6px 10px;text-align:center;">${(window.pgBirth?pgBirth(e):(e.ddn||'—'))}</td>
                 <td style="padding:6px 10px;text-align:center;font-weight:700;">${moy}${note?'/20':''}</td>
                 <td style="padding:6px 10px;text-align:center;font-weight:700;color:${rangColor};">${rang}</td>
                 <td style="padding:6px 10px;text-align:center;"><span style="color:${menColor};font-weight:600;">${men}</span></td>
@@ -8369,7 +8369,7 @@ function printDashListe(mode) {
       const rang = note?formatRang(getRang(e.id,note.eval_type,e.classe)):'—';
       const men  = note?getMention(calcNote(note).moy,calcNote(note).maxMoy).label:'—';
       const pass = getStatutPassage(e.id,e.classe);
-      return `<tr><td style="text-align:center;">${i+1}</td><td>${e.nom} ${e.prenoms}</td><td style="text-align:center;">${e.sexe}</td><td style="text-align:center;">${e.ddn||'—'}</td><td style="text-align:center;font-weight:700;">${moy}</td><td style="text-align:center;">${rang}</td><td style="text-align:center;">${men}</td><td style="text-align:center;font-size:10px;">${pass.label}</td></tr>`;
+      return `<tr><td style="text-align:center;">${i+1}</td><td>${e.nom} ${e.prenoms}</td><td style="text-align:center;">${e.sexe}</td><td style="text-align:center;">${(window.pgBirth?pgBirth(e):(e.ddn||'—'))}</td><td style="text-align:center;font-weight:700;">${moy}</td><td style="text-align:center;">${rang}</td><td style="text-align:center;">${men}</td><td style="text-align:center;font-size:10px;">${pass.label}</td></tr>`;
     }).join('');
     return `<h3 style="color:#006B3F;margin:16px 0 6px;font-size:13px;">Classe ${cl} — ${elevesC.length} élève(s)</h3>
     <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:10px;">
@@ -8755,7 +8755,7 @@ function printListeClasse(mode) {
       <td>${e.nom} ${e.prenoms}</td>
       <td style="text-align:center;">${e.sexe==='F'?'F':'M'}</td>
       <td style="text-align:center;">${e.classe}</td>
-      <td style="text-align:center;">${e.ddn||'—'}</td>
+      <td style="text-align:center;">${(window.pgBirth?pgBirth(e):(e.ddn||'—'))}</td>
       <td style="text-align:center;font-weight:700;">${moy}</td>
       <td style="text-align:center;font-weight:700;">${rang}</td>
       <td style="text-align:center;">${men}</td>
@@ -34260,7 +34260,7 @@ function docFor(groups){
     var els=sortEl(groupEleves(g)); if(!els.length) return '';
     var ec=ecoleById(g.ecole_id)||{},hdr='';
     try{ if(window.PGHDR&&window.PGHDR.block) hdr=window.PGHDR.block(ec.drena||'',ec.iepp||'',an,{css:true}); }catch(e){}
-    var rows=els.map(function(e,i){ return '<tr><td>'+(i+1)+'</td><td>'+esc(e.nom)+'</td><td>'+esc(e.prenoms)+'</td><td>'+esc(e.matricule)+'</td><td>'+esc(e.sexe)+'</td><td>'+esc(e.ddn)+'</td></tr>'; }).join('');
+    var rows=els.map(function(e,i){ return '<tr><td>'+(i+1)+'</td><td>'+esc(e.nom)+'</td><td>'+esc(e.prenoms)+'</td><td>'+esc(e.matricule)+'</td><td>'+esc(e.sexe)+'</td><td>'+esc(window.pgBirth?pgBirth(e):e.ddn)+'</td></tr>'; }).join('');
     return '<div class="sec">'+hdr+'<h2>LISTE DES ÉLÈVES — '+esc(g.classe)+(g.nom_classe?' ('+esc(g.nom_classe)+')':'')+'</h2>'+
       '<div class="meta"><b>École d’origine :</b> '+esc(ecoleNom(g.ecole_id))+' &nbsp;·&nbsp; <b>École d’accueil :</b> '+esc(ecoleNom(g.accueil||g.ecole_id))+' &nbsp;·&nbsp; <b>Effectif :</b> '+els.length+(an?' &nbsp;·&nbsp; Année scolaire '+esc(an):'')+'</div>'+
       '<table class="l"><thead><tr><th>N°</th><th>Nom</th><th>Prénoms</th><th>Matricule</th><th>Sexe</th><th>Date de naissance</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
@@ -38486,7 +38486,7 @@ function lighten(d){
 /* ── préparation d'un cadre de mesure/rendu (hors écran) ── */
 function frameFor(host,html,s,noLight){
   return new Promise(function(res){
-    var hd=host.document,fr=hd.createElement('iframe');fr.setAttribute('aria-hidden','true');
+    var hd=(host!==W&&W.document&&W.document.body)?W.document:host.document,fr=hd.createElement('iframe');fr.setAttribute('aria-hidden','true');
     fr.style.cssText='position:fixed;left:-12000px;top:0;border:0;width:1000px;height:1200px;visibility:hidden';
     hd.body.appendChild(fr);
     var d=fr.contentDocument;d.open();d.write(/<html[\s>]/i.test(html)?html:'<!doctype html><html><head><meta charset="utf-8"></head><body>'+html+'</body></html>');d.close();
@@ -39843,6 +39843,733 @@ W.PGPAR={ouvrir:ouvrir,permis:permis,version:'1.0'};
 console.log('✅ PGNEP : menu Paramètres (synchronisation, sauvegarde, restauration)');
 })();
 </script>
+<script id="pgnep-bulletins-groupes">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-bulletins-groupes] — PGBG v1.0 (module additif)
+   Menu « Bulletins de notes » : ajoute l'impression GROUPÉE (plusieurs élèves, toutes les évaluations saisies,
+   bulletin DFA inclus) à côté de l'impression individuelle, qui reste inchangée.
+   - Chaque bulletin est produit par les fonctions existantes (genBulletin / printBulletinDFA) : présentation, notes,
+     moyennes, rangs, appréciations et barèmes personnalisés strictement identiques.
+   - Un seul document d'impression, un saut de page entre chaque élève ; périmètre de l'utilisateur respecté.
+   - Aucune donnée n'est lue en dehors du périmètre, rien n'est modifié ni supprimé.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGBG)return;
+ var W=window,D=document;
+ function ev(n){try{return (0,eval)(n);}catch(e){return undefined;}}
+ function $(i){return D.getElementById(i);}
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function notif(m,t){try{(typeof showNotif==='function'?showNotif:alert)(m,t||'success');}catch(e){}}
+ var S={mode:'ind',sel:{},q:'',cl:'',busy:false,idx:null,list:[]};
+
+ /* ── styles ── */
+ var st=D.createElement('style');
+ st.textContent='#pgbg-mode{display:flex;gap:4px;margin:0 0 10px;background:var(--bg2,#EEF2F0);border-radius:10px;padding:3px}'+
+  '#pgbg-mode button{flex:1;border:0;border-radius:8px;padding:8px 6px;font:700 12px inherit;font-family:inherit;cursor:pointer;background:transparent;color:var(--text2,#475569)}'+
+  '#pgbg-mode button.on{background:#006B3F;color:#fff}'+
+  '#pgbg-panel{display:none}#page-bulletins .pgbg-grp #pgbg-panel{display:block}'+
+  '#page-bulletins .pgbg-grp .pgbg-ind{display:none!important}'+
+  '#pgbg-panel select,#pgbg-panel input[type=search]{width:100%;box-sizing:border-box;padding:8px;margin-bottom:6px;border:1px solid var(--border,#d7dde3);border-radius:8px;font:inherit;font-size:12px}'+
+  '#pgbg-list{max-height:min(46vh,360px);overflow:auto;border:1px solid var(--border,#d7dde3);border-radius:8px;background:#fff}'+
+  '#pgbg-list label{display:flex;align-items:center;gap:8px;padding:7px 8px;border-bottom:1px solid #eef1ef;font-size:12px;cursor:pointer}'+
+  '#pgbg-list label:last-child{border-bottom:0}#pgbg-list label.no{opacity:.5;cursor:not-allowed}'+
+  '#pgbg-list label span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}'+
+  '#pgbg-list label small{color:#64748B;font-size:10.5px;white-space:nowrap}'+
+  '#pgbg-all{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;margin:4px 0}'+
+  '#pgbg-cnt{font-size:12px;font-weight:800;color:#006B3F;margin:6px 0}'+
+  '#pgbg-st{font-size:11px;color:#64748B;min-height:14px;margin-top:6px}'+
+  '@media print{#pgbg-mode,#pgbg-panel{display:none!important}}';
+ D.head.appendChild(st);
+
+ /* ── interface ── */
+ function card(){var p=$('page-bulletins');return p&&p.querySelector('.card');}
+ function build(){
+   var c=card();if(!c||$('pgbg-mode'))return !!$('pgbg-mode');
+   var sel=$('bul-eleve'),ttl=c.querySelector('.section-title');
+   var f=sel&&sel.closest('.form-field');if(f)f.classList.add('pgbg-ind');
+   Array.prototype.forEach.call(c.children,function(x){
+     if(x.tagName==='BUTTON')x.classList.add('pgbg-ind');
+     else if(x.tagName==='DIV'&&/border-top/.test(x.getAttribute('style')||''))x.classList.add('pgbg-ind');
+   });
+   var m=D.createElement('div');m.id='pgbg-mode';
+   m.innerHTML='<button type="button" data-m="ind" class="on">👤 Individuelle</button><button type="button" data-m="grp">👥 Groupée</button>';
+   if(ttl&&ttl.nextSibling)c.insertBefore(m,ttl.nextSibling);else c.insertBefore(m,c.firstChild);
+   var p=D.createElement('div');p.id='pgbg-panel';
+   p.innerHTML='<select id="pgbg-cl" aria-label="Classe"><option value="">Toutes les classes</option></select>'+
+     '<input type="search" id="pgbg-q" placeholder="🔎 Rechercher un élève" autocomplete="off">'+
+     '<label id="pgbg-all"><input type="checkbox" id="pgbg-allc"> <span>Tout sélectionner</span></label>'+
+     '<div id="pgbg-list"></div><div id="pgbg-cnt">0 sélectionné</div>'+
+     '<button type="button" class="btn btn-primary" id="pgbg-pr" style="width:100%;justify-content:center" disabled>🖨️ Imprimer les 0 bulletins</button>'+
+     '<button type="button" class="btn btn-orange" id="pgbg-pd" style="width:100%;justify-content:center;margin-top:6px" disabled>🎓 Imprimer les 0 bulletins DFA</button>'+
+     '<div id="pgbg-st"></div>';
+   var ef=$('bul-eval')&&$('bul-eval').closest('.form-field');if(ef&&ef.parentNode===c)c.insertBefore(p,ef.nextSibling);else m.parentNode.insertBefore(p,m.nextSibling);
+   m.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-m]');if(b)setMode(b.getAttribute('data-m'));});
+   $('pgbg-cl').onchange=function(){S.cl=this.value;render();};
+   var tq=null;$('pgbg-q').oninput=function(){var v=this.value;clearTimeout(tq);tq=setTimeout(function(){S.q=v;render();},120);};
+   $('pgbg-allc').onchange=function(){var on=this.checked;S.vis.forEach(function(r){if(r.n)S.sel[r.e.id]=on;});if(!on)S.vis.forEach(function(r){delete S.sel[r.e.id];});paint(true);};
+   $('pgbg-list').addEventListener('change',function(e){var i=e.target;if(!i||!i.getAttribute)return;var id=i.getAttribute('data-id');if(!id)return;if(i.checked)S.sel[id]=true;else delete S.sel[id];count();});
+   $('pgbg-pr').onclick=function(){run('bul');};
+   $('pgbg-pd').onclick=function(){run('dfa');};
+   var ev2=$('bul-eval');if(ev2)ev2.addEventListener('change',function(){if(S.mode==='grp')render();});
+   return true;
+ }
+ function setMode(m){
+   build();S.mode=m==='grp'?'grp':'ind';
+   var c=card();if(c)c.classList.toggle('pgbg-grp',S.mode==='grp');
+   Array.prototype.forEach.call(D.querySelectorAll('#pgbg-mode button'),function(b){b.classList.toggle('on',b.getAttribute('data-m')===S.mode);});
+   if(S.mode==='grp')refresh();
+ }
+
+ /* ── données (périmètre de l'utilisateur uniquement) ── */
+ function evalType(){var e=$('bul-eval');return e?e.value:'';}
+ function refresh(){
+   var els=[];try{els=(ev('typeof getScopeEleves==="function"?getScopeEleves:null')||function(){return[];})()||[];}catch(e){}
+   var notes=[];try{notes=ev('DB').notes||[];}catch(e){}
+   var ix={};for(var i=0;i<notes.length;i++){var n=notes[i];if(!n||!n.eleve_id)continue;(ix[n.eleve_id]||(ix[n.eleve_id]={}))[n.eval_type]=1;}
+   S.idx=ix;
+   S.list=els.slice().sort(function(a,b){var x=String(a.classe||'').localeCompare(String(b.classe||''),'fr');if(x)return x;x=String(a.nom||'').localeCompare(String(b.nom||''),'fr');return x||String(a.prenoms||'').localeCompare(String(b.prenoms||''),'fr');});
+   var ok={};S.list.forEach(function(e){ok[e.id]=1;});Object.keys(S.sel).forEach(function(k){if(!ok[k])delete S.sel[k];});
+   var cl=$('pgbg-cl');if(cl){var seen={},opt='<option value="">Toutes les classes</option>';S.list.forEach(function(e){var c=e.classe||'';if(c&&!seen[c]){seen[c]=1;opt+='<option value="'+esc(c)+'">'+esc(c)+'</option>';}});cl.innerHTML=opt;cl.value=S.cl&&seen[S.cl]?S.cl:'';S.cl=cl.value;}
+   render();
+ }
+ function nbNotes(id){var o=S.idx&&S.idx[id];if(!o)return 0;var t=evalType();return t?(o[t]?1:0):Object.keys(o).length;}
+ function render(){
+   var q=(S.q||'').toLowerCase().trim(),vis=[];
+   for(var i=0;i<S.list.length;i++){var e=S.list[i];if(S.cl&&e.classe!==S.cl)continue;
+     if(q&&((e.nom||'')+' '+(e.prenoms||'')+' '+(e.matricule||'')).toLowerCase().indexOf(q)<0)continue;
+     vis.push({e:e,n:nbNotes(e.id)});}
+   S.vis=vis;paint();
+ }
+ function paint(keep){
+   var L=$('pgbg-list');if(!L)return;
+   var cap=500,h='',v=S.vis;
+   for(var i=0;i<v.length&&i<cap;i++){var r=v[i],e=r.e;
+     h+='<label class="'+(r.n?'':'no')+'"><input type="checkbox" data-id="'+esc(e.id)+'"'+(r.n?'':' disabled')+(S.sel[e.id]&&r.n?' checked':'')+'><span>'+esc((e.nom||'')+' '+(e.prenoms||''))+'</span><small>'+esc(e.classe||'')+' · '+(r.n?(evalType()?'noté':r.n+' éval.'):'aucune note')+'</small></label>';}
+   if(v.length>cap)h+='<div style="padding:8px;font-size:11px;color:#64748B">… '+(v.length-cap)+' autres élèves : affinez par classe ou recherche.</div>';
+   if(!v.length)h='<div style="padding:12px;font-size:12px;color:#64748B;text-align:center">Aucun élève</div>';
+   L.innerHTML=h;count();
+ }
+ function selIds(){return Object.keys(S.sel).filter(function(id){return S.sel[id]&&nbNotes(id)>0;});}
+ function count(){
+   var n=selIds().length,c=$('pgbg-cnt');if(c)c.textContent=n+' sélectionné'+(n>1?'s':'');
+   var a=$('pgbg-pr'),b=$('pgbg-pd');
+   if(a){a.textContent='🖨️ Imprimer '+(n>1?'les '+n+' bulletins':(n?'le bulletin':'les bulletins'));a.disabled=!n||S.busy;}
+   if(b){b.textContent='🎓 Imprimer '+(n>1?'les '+n+' bulletins DFA':(n?'le bulletin DFA':'les bulletins DFA'));b.disabled=!n||S.busy;}
+   var all=$('pgbg-allc');if(all){var v=(S.vis||[]).filter(function(r){return r.n;});all.checked=v.length>0&&v.every(function(r){return S.sel[r.e.id];});}
+ }
+ function status(t){var s=$('pgbg-st');if(s)s.textContent=t||'';}
+
+ /* ── images partagées : l'armoirie n'est plus recopiée dans chaque bulletin (document plus léger, génération plus rapide) ── */
+ var BL={};
+ function share(html){
+   if(!W.URL||!URL.createObjectURL||!W.Blob)return html;
+   return html.replace(/src="(data:image\/([a-z+]+);base64,([A-Za-z0-9+\/=]{1500,}))"/g,function(m,all,ty,b64){
+     try{var k=b64.length+':'+b64.slice(0,40)+b64.slice(-40),u=BL[k];
+       if(!u){var bin=atob(b64),a=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);u=BL[k]=URL.createObjectURL(new Blob([a],{type:'image/'+ty}));}
+       return 'src="'+u+'"';}catch(e){return m;}
+   });
+ }
+ var BRK='<div style="page-break-after:always;break-after:page"></div>';
+
+ /* ── impression groupée ── */
+ function tick(){return new Promise(function(r){setTimeout(r,0);});}
+ async function run(kind){
+   if(S.busy)return;
+   var ids=selIds();if(!ids.length){notif('Sélectionnez au moins un élève ayant des notes','error');return;}
+   var sel=$('bul-eleve'),pv=$('bulletin-preview');if(!sel||!pv)return;
+   var prevSel=sel.value,prevHTML=pv.innerHTML,out=[],skip=0,styleCss='',t0=Date.now();
+   S.busy=true;count();
+   try{
+     for(var i=0;i<ids.length;i++){
+       sel.value=ids[i];if(sel.value!==ids[i]){skip++;continue;}
+       if(kind==='bul'){
+         var gb=ev('genBulletin');gb();
+         var h=pv.innerHTML;if(h&&!/Aucune note trouvée|Sélectionner un élève/.test(h))out.push(h);else skip++;
+       }else{
+         var cap='',oo=W.open;
+         W.open=function(){return {document:{write:function(x){cap+=x;},close:function(){}},focus:function(){},print:function(){},close:function(){}};};
+         try{ev('printBulletinDFA')();}finally{W.open=oo;}
+         var mm=/<style>([\s\S]*?)<\/style>/i.exec(cap),bb=/<body[^>]*>([\s\S]*?)<\/body>/i.exec(cap);
+         if(bb){if(!styleCss&&mm)styleCss=mm[1];out.push(bb[1]);}else skip++;
+       }
+       if(i%6===5){status('Préparation… '+(i+1)+' / '+ids.length);await tick();}
+     }
+   }catch(err){console.error(err);notif('⚠️ Génération interrompue : '+(err&&err.message||err),'error');}
+   finally{sel.value=prevSel;}
+   try{
+     if(!out.length){pv.innerHTML=prevHTML;notif('Aucun bulletin à imprimer pour cette sélection','error');return;}
+     if(kind==='bul'){
+       var fp=0;pv.innerHTML=share(out.join('').replace(/ data-pgh="1"/g,function(m){return fp++?'':m;}));
+       try{ev('printBulletin')();}finally{pv.innerHTML=prevHTML;}
+     }else{
+       var dfaFp=0;var doc='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Bulletins DFA</title><style>'+styleCss+'</style></head><body>'+share(out.join(BRK).replace(/ data-pgh="1"/g,function(m){return dfaFp++?'':m;}))+'</body></html>';
+       var w=W.open('','_blank');if(!w){notif('Autorisez les fenêtres pop-up pour imprimer.','error');return;}
+       w.document.write(doc);w.document.close();setTimeout(function(){try{w.print();}catch(e){}},500);
+     }
+     status(out.length+' bulletin'+(out.length>1?'s':'')+(skip?' · '+skip+' ignoré'+(skip>1?'s':'')+' (sans note)':'')+' · '+((Date.now()-t0)/1000).toFixed(1)+' s');
+   }catch(err2){console.error(err2);try{pv.innerHTML=prevHTML;}catch(e){}notif('⚠️ Impression impossible : '+(err2&&err2.message||err2),'error');}
+   finally{S.busy=false;count();}
+ }
+
+ /* ── branchement : construit au premier affichage, se rafraîchit à chaque ouverture du menu ── */
+ function wrap(name,mk){var o=ev('typeof '+name+'==="function"?'+name+':null');if(!o||o.__pgbg)return;var w=mk(o);w.__pgbg=1;Object.keys(o).forEach(function(k){try{w[k]=o[k];}catch(e){}});W[name]=w;try{(0,eval)(name+'=window.'+name);}catch(e){}}
+ wrap('showPage',function(o){return function(id){var r=o.apply(this,arguments);try{if(id==='bulletins'){build();if(S.mode==='grp')setTimeout(refresh,0);}}catch(e){}return r;};});
+ build();
+ W.PGBG={mode:setMode,refresh:refresh,selection:selIds,run:run,version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-bulletin-entete">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-bulletin-entete] — PGBH v1.0 (module additif)
+   Entête du « Bulletin de notes » : à gauche DRENAET / IEPP / École / Code DEPS puis, juste dessous, le logo de l'école
+   ou de l'IEPP ; une seule armoirie (en haut à droite, à son ancienne place) ; l'armoirie de gauche et les mentions « République de Côte d'Ivoire – Union – Discipline – Travail – MENAET »
+   ne sont plus imprimées. Notes, moyennes, rangs, appréciations et barèmes ne sont pas touchés (seul l'entête est recomposé).
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGBH)return;
+ var W=window,D=document;
+ function ev(n){try{return (0,eval)(n);}catch(e){return undefined;}}
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function logo(){try{return (W.PGHDR&&PGHDR.logo&&PGHDR.logo())||'';}catch(e){return '';}}
+ function lines(box){var L=[];if(!box)return L;Array.prototype.forEach.call(box.childNodes,function(n){if(n.nodeType===3||(n.nodeType===1&&n.tagName!=='BR')){var t=(n.textContent||'').replace(/\s+/g,' ').trim();if(t)L.push(t);}});return L;}
+ function fix(root){
+   if(!root||!root.querySelectorAll)return;
+   var lg=logo();
+   Array.prototype.forEach.call(root.querySelectorAll('.bulletin-header'),function(h,ix){
+     if(h.getAttribute('data-pgbh'))return;
+     var k=h.children;if(k.length<3)return;
+     var L=lines(k[2].firstElementChild);         /* [école, IEPP, DRENAET, Code : …] */
+     if(L.length<3)return;
+     var code=(L[3]||'').replace(/^Code\s*:?\s*/i,'');
+     var left=D.createElement('div');left.className='bulletin-ci';if(ix===0)left.setAttribute('data-pgh','1');
+     left.style.cssText='flex:1;text-align:left;font-weight:700;line-height:1.55;font-size:11px;color:#1f2937';
+     left.innerHTML=esc(L[2])+'<br>'+esc(L[1])+'<br>'+esc(L[0])+'<br>Code DEPS : '+esc(code)+
+       '<div class="pgl" style="margin-top:6px;cursor:pointer">'+(lg?'<img class="pgimg" src="'+esc(lg)+'" alt="" style="max-height:70px;max-width:130px">':'<span class="pgph" title="Cliquer pour ajouter le logo de l’école ou de l’IEPP" style="display:inline-block;width:62px;height:50px;border:1px dashed #94A3B8;color:#64748B;font-size:9px;text-align:center;line-height:1.1;padding-top:12px;box-sizing:border-box">🖼️<br>Logo</span>')+'</div>';
+     var arm=k[2].querySelector('img'),mid=k[1],sp=D.createElement('div');sp.style.cssText='flex:1;display:flex;justify-content:flex-end;align-items:flex-start';if(arm)sp.appendChild(arm);
+     h.innerHTML='';h.appendChild(left);h.appendChild(mid);h.appendChild(sp);
+     mid.style.flex='1';h.setAttribute('data-pgbh','1');
+   });
+ }
+ function wrap(name){
+   var o=ev('typeof '+name+'==="function"?'+name+':null');if(!o||o.__pgbh)return;
+   var w=function(){var r=o.apply(this,arguments);try{fix(D.getElementById('bulletin-preview'));}catch(e){}return r;};
+   w.__pgbh=1;Object.keys(o).forEach(function(k){try{w[k]=o[k];}catch(e){}});W[name]=w;try{(0,eval)(name+'=window.'+name);}catch(e){}
+ }
+ wrap('genBulletin');
+ W.PGBH={fix:fix,version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-naissance">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-naissance] — PGNAIS v1.0 (module additif)
+   Affichage de la naissance : date au format JJ/MM/AAAA, suivie du lieu s'il a été renseigné dans la fiche de l'élève
+   (« 20/04/2020 à Niakara »). Affichage seulement : les données (date ISO, lieu) ne sont jamais modifiées.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGNAIS)return;
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function date(s){
+   s=String(s==null?'':s).trim();if(!s)return '';
+   var m=/^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+   if(m)return ('0'+m[3]).slice(-2)+'/'+('0'+m[2]).slice(-2)+'/'+m[1];
+   m=/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/.exec(s);
+   if(m)return ('0'+m[1]).slice(-2)+'/'+('0'+m[2]).slice(-2)+'/'+m[3];
+   return s;
+ }
+ function lieu(e){return String((e&&e.lieu)||'').replace(/\s+/g,' ').trim();}
+ /* « 20/04/2020 à Niakara » ; sans lieu : « 20/04/2020 » ; sans date : « — » */
+ function birth(e){var d=date(e&&e.ddn),l=lieu(e);if(!d)return '—';return l?d+' à '+l:d;}
+ window.PGNAIS={date:date,lieu:lieu,birth:birth,esc:esc,version:'1.0'};
+ window.pgDate=function(s){return date(s)||'—';};
+ window.pgBirth=birth;
+})();
+</script>
+
+<script id="pgnep-bulletin-dfa-presentation">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-bulletin-dfa-presentation] — PGDFAH v1.0 (module additif)
+   Le bulletin DFA (composition de passage) adopte la présentation du bulletin des compositions : même cadre, même entête
+   (DRENAET / IEPP / École / Code DEPS + logo à gauche, titre au centre, armoirie à droite), mêmes lignes d'identité,
+   même tableau, même pied de page (signatures CPPP / CPI, Directeur, cachet).
+   Les données, notes, moyennes, coefficients, formule et décision DFA proviennent de la fonction existante printBulletinDFA :
+   le module ne fait que recomposer sa présentation. En cas de doute, le document d'origine est imprimé tel quel.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGDFAH)return;
+ var W=window;
+ function ev(n){try{return (0,eval)(n);}catch(e){return undefined;}}
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function logo(){try{return (W.PGHDR&&PGHDR.logo&&PGHDR.logo())||'';}catch(e){return '';}}
+ function lines(box){var L=[];if(!box)return L;Array.prototype.forEach.call(box.childNodes,function(n){if(n.nodeType===3||(n.nodeType===1&&n.tagName!=='BR')){var t=(n.textContent||'').replace(/\s+/g,' ').trim();if(t)L.push(t);}});return L;}
+ var CSS="body{font-family:'Plus Jakarta Sans',sans-serif;padding:20px;background:#fff;}"+
+  ".bulletin{border:2px solid #006B3F;border-radius:10px;padding:20px;margin-bottom:30px;page-break-after:always;}"+
+  ".bulletin-header{display:flex;justify-content:space-between;margin-bottom:16px;padding-bottom:12px;border-bottom:2px solid #006B3F;font-size:11px;}"+
+  ".bulletin-title{text-align:center;flex:1;padding:0 12px;}.bulletin-title h2{font-size:15px;font-weight:800;color:#006B3F;}"+
+  ".bulletin-eleve-info{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:12px;font-size:11px;}"+
+  ".bi-row{display:flex;gap:6px;}.bi-label{font-weight:600;min-width:80px;}"+
+  ".bulletin-table{width:100%;border-collapse:collapse;font-size:11px;margin-bottom:12px;}"+
+  ".bulletin-table th{background:#006B3F;color:#fff;padding:5px 8px;text-align:left;}"+
+  ".bulletin-table td{padding:5px 8px;border-bottom:1px solid #ddd;}"+
+  ".bulletin-table tr:nth-child(even) td{background:#f0faf5;}"+
+  ".bulletin-mention{text-align:center;margin-top:10px;}";
+ function build(cap){
+   var d=new DOMParser().parseFromString(cap,'text/html');
+   var tb=d.querySelector('table tbody'),res=d.querySelector('.dfa-result'),info=d.querySelectorAll('.info-eleve .info-row');
+   if(!tb||!res||!info.length)return null;
+   var ecoleBox=d.querySelector('.entete-ecole>div'),L=lines(ecoleBox);if(L.length<3)return null;
+   var arm=(d.querySelector('.entete-ci img')||d.querySelector('.entete-ecole img')||{}).src||'';
+   var code=(L[3]||'').replace(/^Code\s*:?\s*/i,'');
+   var h1=(d.querySelector('.entete-titre h1')||{}).textContent||'BULLETIN DE COMPOSITION DE PASSAGE';
+   var ps=Array.prototype.map.call(d.querySelectorAll('.entete-titre p'),function(p){return p.textContent.trim();});
+   var badge=((d.querySelector('.entete-titre .eval-badge')||{}).textContent||'').trim();
+   var I={};Array.prototype.forEach.call(info,function(r){var l=((r.querySelector('.info-label')||{}).textContent||'').replace(/[\s:]+$/,'').trim(),v=((r.querySelector('.info-val')||{}).innerHTML||'');I[l.toLowerCase().slice(0,3)]=[l,v];});
+   function row(k,def){var x=I[k]||[def,'—'];return '<div class="bi-row"><span class="bi-label">'+esc(x[0])+' :</span><span class="bi-val">'+x[1]+'</span></div>';}
+   var lg=logo();
+   var left='<div class="bulletin-ci" data-pgh="1" style="flex:1;text-align:left;font-weight:700;line-height:1.55;font-size:11px;color:#1f2937">'+esc(L[2])+'<br>'+esc(L[1])+'<br>'+esc(L[0])+'<br>Code DEPS : '+esc(code)+
+     '<div class="pgl" style="margin-top:6px;cursor:pointer">'+(lg?'<img class="pgimg" src="'+esc(lg)+'" alt="" style="max-height:70px;max-width:130px">':'<span class="pgph" title="Cliquer pour ajouter le logo de l’école ou de l’IEPP" style="display:inline-block;width:62px;height:50px;border:1px dashed #94A3B8;color:#64748B;font-size:9px;text-align:center;line-height:1.1;padding-top:12px;box-sizing:border-box">🖼️<br>Logo</span>')+'</div></div>';
+   var mid='<div class="bulletin-title" style="flex:1"><h2>'+esc(h1)+'</h2>'+ps.map(function(p){return '<p>'+esc(p)+'</p>';}).join('')+(badge?'<p style="margin-top:4px;font-weight:600;color:#F77F00;">'+esc(badge)+'</p>':'')+'</div>';
+   var right='<div style="flex:1;display:flex;justify-content:flex-end;align-items:flex-start">'+(arm?'<img src="'+esc(arm)+'" alt="" style="height:52px;width:auto;flex-shrink:0">':'')+'</div>';
+   var rows=Array.prototype.map.call(tb.rows,function(r){var c=r.cells;return '<tr><td>'+c[0].innerHTML+'</td><td style="text-align:center;">'+(c[1]?c[1].innerHTML:'')+'</td><td style="text-align:center;font-weight:700;">'+(c[2]?c[2].innerHTML:'')+'</td></tr>';}).join('');
+   var fm=d.querySelector('.formule-box'),val=res.querySelector('.valeur'),lab=res.querySelector('.label');
+   var col=(val&&/color:\s*([^;"]+)/.exec(val.getAttribute('style')||''))||null;
+   var body='<div class="bulletin"><div class="bulletin-header" data-pgbh="1">'+left+mid+right+'</div>'+
+     '<div class="bulletin-eleve-info">'+row('nom','Nom')+row('pré','Prénoms')+row('mat','Matricule')+row('cla','Classe')+row('né(','Né(e) le')+row('sex','Sexe')+'</div>'+
+     '<table class="bulletin-table"><thead><tr><th>Évaluation</th><th style="text-align:center;">Coefficient</th><th style="text-align:center;">Moyenne /20</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+     (fm?'<div style="margin-bottom:10px;padding:8px 12px;border-radius:6px;background:#F0FAF5;border:1px solid #6EE7B7;font-size:12px;">'+fm.innerHTML+'</div>':'')+
+     '<div class="bulletin-mention"><div style="font-size:13px;margin-bottom:6px;font-weight:700;color:#006B3F;">'+(lab?lab.innerHTML:'')+'</div><div style="font-size:15px;font-weight:800;color:'+(col?col[1].trim():'#006B3F')+'">'+(val?val.innerHTML:'')+'</div></div>'+
+     '<div style="display:flex;justify-content:space-between;margin-top:16px;padding-top:14px;border-top:1px solid #ddd;font-size:11px;color:#6B7280;"><div>Signature CPPP / CPI : _______________</div><div>Signature Directeur : _______________</div><div>Cachet de l’école</div></div></div>';
+   var t=(d.querySelector('title')||{}).textContent||'Bulletin DFA';
+   return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+esc(t)+'</title><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet"><style>'+CSS+'</style></head><body>'+body+'</body></html>';
+ }
+ function wrap(){
+   var o=ev('typeof printBulletinDFA==="function"?printBulletinDFA:null');if(!o||o.__pgdfah)return;
+   var w=function(){
+     var cap='',oo=W.open,self=this,args=arguments;
+     W.open=function(){return {document:{write:function(x){cap+=x;},close:function(){}},focus:function(){},print:function(){},close:function(){}};};
+     try{o.apply(self,args);}finally{W.open=oo;}
+     if(!cap)return;
+     var html=null;try{html=build(cap);}catch(e){html=null;}
+     var win=W.open('','_blank');
+     if(!win){try{(typeof showNotif==='function'?showNotif:alert)('Autorisez les fenêtres pop-up pour imprimer.','error');}catch(e){}return;}
+     win.document.write(html||cap);win.document.close();
+     setTimeout(function(){try{win.print();}catch(e){}},500);
+   };
+   w.__pgdfah=1;Object.keys(o).forEach(function(k){try{w[k]=o[k];}catch(e){}});W.printBulletinDFA=w;try{(0,eval)('printBulletinDFA=window.printBulletinDFA');}catch(e){}
+ }
+ wrap();
+ W.PGDFAH={build:build,version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-resultats-filtre">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-resultats-filtre] — PGRESF v1.0 (module additif)
+   Résultats & Stats : le filtre « évaluation » suit le niveau de classe choisi.
+     • CP1 → CM1 : Composition 1 à 4 + « DFA » (décision de fin d'année : regroupe les 4 compositions selon la formule prévue) ;
+     • CM2 : Composition 1, Composition 2, Examen blanc 1, Examen blanc 2 et Entrée en 6ème (pas de DFA ni de compositions 3-4) ;
+     • « Toutes classes » : toutes les évaluations (comme avant) + DFA pour les classes CP1 → CM1.
+   La ligne DFA utilise getStatutPassage() (calcul existant, barèmes et paramètres personnalisés respectés) : rien n'est recalculé
+   ni modifié. Les données, notes, barèmes et fonctions existantes ne sont pas touchés.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGRESF)return;
+ var W=window,D=document,CL=['CP1','CP2','CE1','CE2','CM1'];
+ function ev(n){try{return (0,eval)(n);}catch(e){return undefined;}}
+ function $(i){return D.getElementById(i);}
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function classeSel(){var c=$('filt-res-classe');return c?c.value:'';}
+
+ /* ── option « DFA » + visibilité selon la classe ── */
+ function ensure(){
+   var s=$('filt-res-eval');if(!s)return;
+   var o=s.querySelector('option[value="dfa"]');
+   if(!o){
+     o=D.createElement('option');o.value='dfa';o.textContent='🎓 DFA — Décision de fin d’année (4 compositions)';
+     var after=null;Array.prototype.forEach.call(s.options,function(x){if(/^composition\d+$/.test(x.value))after=x;});
+     if(after&&after.nextSibling)s.insertBefore(o,after.nextSibling);else s.appendChild(o);
+   }
+   var c=classeSel(),hide=(c==='CM2');
+   o.hidden=hide;o.disabled=hide;o.style.display=hide?'none':'';
+   if(hide&&s.value==='dfa')s.value='';
+ }
+
+ /* ── lignes DFA ── */
+ function nbCompo(id,notes){var n=0;['composition1','composition2','composition3','composition4'].forEach(function(k){if(notes.some(function(x){return x.eleve_id===id&&x.eval_type===k;}))n++;});return n;}
+ function dfaRows(){
+   var els=[];try{els=ev('getScopeEleves')()||[];}catch(e){}
+   var notes=[];try{notes=ev('DB').notes||[];}catch(e){}
+   var fc=classeSel(),q=String(ev('searchTerm')||'').toLowerCase();
+   var gps={},ecs=ev('DB').ecoles||[],rows=[];
+   els.forEach(function(e){
+     if(CL.indexOf(e.classe)<0)return;if(fc&&e.classe!==fc)return;
+     var p=null;try{p=ev('getStatutPassage')(e.id,e.classe);}catch(x){}
+     var nb=nbCompo(e.id,notes);if(!p||(nb===0&&p.moy==null))return;
+     var r={e:e,p:p,nb:nb,ec:ecs.filter(function(x){return x.id===e.ecole_id;})[0]};
+     if(q&&((e.nom||'')+' '+(e.prenoms||'')+' '+e.classe+' '+((r.ec&&r.ec.nom)||'')).toLowerCase().indexOf(q)<0)return;
+     rows.push(r);
+   });
+   rows.forEach(function(r){var k=r.e.classe;(gps[k]||(gps[k]=[])).push(r);});
+   Object.keys(gps).forEach(function(k){
+     var ok=gps[k].filter(function(r){return r.p.moy!=null;}).sort(function(a,b){return b.p.moy-a.p.moy;});
+     ok.forEach(function(r,i){r.rang=(i>0&&ok[i-1].p.moy===r.p.moy)?ok[i-1].rang:i+1;r.ex=ok.some(function(o){return o!==r&&o.p.moy===r.p.moy;});r.n=ok.length;});
+   });
+   rows.sort(function(a,b){
+     var c=CL.indexOf(a.e.classe)-CL.indexOf(b.e.classe);if(c)return c;
+     if((a.p.moy==null)!==(b.p.moy==null))return a.p.moy==null?1:-1;
+     if(a.p.moy!=null&&b.p.moy!==a.p.moy)return b.p.moy-a.p.moy;
+     return String(a.e.nom||'').localeCompare(String(b.e.nom||''),'fr');
+   });
+   return rows;
+ }
+ function rangTxt(r){return r.rang?(r.rang===1?'1er':r.rang+'ème')+(r.ex?' ex':'')+' / '+r.n:'—';}
+ function badge(p){
+   if(p.moy==null)return '<span class="badge badge-gray">⏳ Incomplet</span>';
+   return p.statut==='admis'?'<span class="badge" style="background:#D1FAE5;color:#065F46">✅ Admis</span>':'<span class="badge" style="background:#FEE2E2;color:#991B1B">❌ Échec</span>';
+ }
+ function render(){
+   var tb=$('table-resultats');if(!tb)return;
+   var rows=dfaRows(),PS=ev('PAGE_SIZE')||12,pg=ev('resPage')||0;
+   if(pg*PS>=rows.length)pg=0;
+   var page=rows.slice(pg*PS,(pg+1)*PS);
+   tb.innerHTML=page.length?page.map(function(r){
+     var e=r.e,p=r.p,mx=p.maxNote||((e.classe==='CP1'||e.classe==='CP2')?10:20);
+     return '<tr><td><strong>'+esc((e.nom||'')+' '+(e.prenoms||''))+'</strong></td><td><span class="badge badge-vert">'+esc(e.classe)+'</span></td>'+
+       '<td style="font-size:12px;">'+esc(r.ec?r.ec.nom:'—')+'</td><td><span class="badge badge-gray">🎓 DFA</span></td>'+
+       '<td style="font-family:\'JetBrains Mono\',monospace;font-size:12px;">'+r.nb+'/4 compo.</td>'+
+       '<td>'+(p.moy==null?'—':'<strong>'+Number(p.moy).toFixed(2)+'</strong>/'+mx)+'</td><td>'+badge(p)+'</td>'+
+       '<td style="font-weight:700;font-size:12px;color:'+(r.rang===1?'#D97706':(r.rang&&r.rang<=3?'var(--ci-vert)':'var(--text3)'))+'">'+rangTxt(r)+'</td>'+
+       '<td><div class="actions-cell"><button class="icon-btn" onclick="PGRESF.bulletin(\''+esc(e.id)+'\')" title="Bulletin DFA">👁</button></div></td></tr>';
+   }).join(''):'<tr><td colspan="9"><div class="empty-state"><div class="empty-icon">📊</div><p>Aucun résultat DFA</p></div></td></tr>';
+   try{ev('renderPag')('res',rows.length,pg,function(p){(0,eval)('resPage='+p);render();});}catch(e){}
+ }
+ function bulletin(id){
+   var s=$('bul-eleve');if(!s)return;
+   if(!s.querySelector('option[value="'+id+'"]')){try{ev('populateBulletinSelects')();}catch(e){}}
+   s.value=id;
+   try{ev('printBulletinDFA')();}catch(e){console.error(e);}
+ }
+ function csv(){
+   var rows=dfaRows(),L=[['Élève','Classe','École','Compositions saisies','Moyenne DFA','Décision','Rang']];
+   rows.forEach(function(r){L.push([(r.e.nom||'')+' '+(r.e.prenoms||''),r.e.classe,r.ec?r.ec.nom:'',r.nb+'/4',r.p.moy==null?'':String(r.p.moy).replace('.',','),r.p.moy==null?'Incomplet':(r.p.statut==='admis'?'Admis':'Échec'),rangTxt(r)]);});
+   var txt='﻿'+L.map(function(l){return l.map(function(c){return '"'+String(c).replace(/"/g,'""')+'"';}).join(';');}).join('\r\n');
+   var a=D.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'text/csv;charset=utf-8'}));a.download='Resultats_DFA.csv';D.body.appendChild(a);a.click();setTimeout(function(){a.remove();},500);
+ }
+
+ /* ── branchement ── */
+ function wrap(name,mk){var o=ev('typeof '+name+'==="function"?'+name+':null');if(!o||o.__pgresf)return;var w=mk(o);w.__pgresf=1;Object.keys(o).forEach(function(k){try{w[k]=o[k];}catch(e){}});W[name]=w;try{(0,eval)(name+'=window.'+name);}catch(e){}}
+ wrap('renderResultats',function(o){return function(){ensure();var r=o.apply(this,arguments);try{ensure();var s=$('filt-res-eval');if(s&&s.value==='dfa')render();}catch(e){console.error(e);}return r;};});
+ wrap('exportResultatsCSV',function(o){return function(){var s=$('filt-res-eval');if(s&&s.value==='dfa')return csv();return o.apply(this,arguments);};});
+ var c=$('filt-res-classe');if(c&&!c.dataset.pgresf){c.dataset.pgresf='1';c.addEventListener('change',function(){ensure();});}
+ ensure();
+ W.PGRESF={ensure:ensure,rows:dfaRows,render:render,bulletin:bulletin,version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-coherence-sync">
+/* ══════════════════════════════════════════════════════════════════════════
+   [pgnep-coherence-sync] — PGSC v1.0 — COHÉRENCE DES SUPPRESSIONS / AJOUTS / SYNCHRO  (build .41)
+   100 % additif : aucune ligne existante n'est modifiée, aucune donnée supprimée, base non réinitialisée.
+   Constat : plusieurs registres de suppression indépendants (PGDUR, PGTOMB, PGANTID, PGSD…) ne se lèvent pas ensemble.
+   Une fiche supprimée puis recréée/restaurée avec le même identifiant (copie en corbeille, note, école, compte…) était donc
+   bloquée en silence ou retirée de la liste ; et une suppression « dure » faite ailleurs pouvait être renvoyée par un appareil périmé.
+   1) LEVÉE UNIFIÉE : une action volontaire de l'utilisateur (ajout, restauration, modification) sur une fiche portant une pierre
+      tombale lève la pierre dans TOUS les registres (local + serveur) et renvoie la fiche au serveur.
+   2) RÈGLE À 3 ÉTATS : un appareil mémorise les fiches déjà connues du serveur. Une fiche connue puis absente du serveur
+      (vérifiée par requête directe) a été supprimée ailleurs : elle n'est plus jamais renvoyée. Une fiche jamais envoyée
+      (créée hors ligne) est toujours conservée et envoyée.
+   3) Anti-faux-doublon : les fiches fantômes (supprimées) sont purgées avant le contrôle de doublon (formulaire, import).
+   4) Contrôle d'enregistrement : après un ajout/modification volontaire, présence sur le serveur vérifiée puis renvoyée si absente.
+   5) Copie miroir IndexedDB immédiate après une suppression (plus de copie périmée au rechargement).
+   Retirer ce <script> suffit pour revenir au comportement précédent.
+   ══════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGSC) return;
+var W=window, ALL=['eleves','ecoles','notes','corbeille','users'], KC=['eleves','ecoles','notes','corbeille'];
+function ev(n){ try{ return (0,eval)(n); }catch(e){ return undefined; } }
+function DBo(){ return ev('typeof DB!=="undefined"?DB:null'); }
+function me(){ return ev('typeof currentUser!=="undefined"?currentUser:null'); }
+function rid(c,x){ return x==null?'':String(c==='users'?(x.login!=null?x.login:x.id):x.id); }
+function lsj(k,d){ try{ var v=JSON.parse(localStorage.getItem(k)||''); return v==null?d:v; }catch(e){ return d; } }
+function notifSA(m,t){ try{ var u=me(); if(u&&(u.role==='admin'||u.login==='diomande')&&typeof showNotif==='function') showNotif(m,t||'info'); }catch(e){} }
+function jr(act,col,n,x){ try{ var a=lsj('pgnep_sc_journal',[]); a.push({t:new Date().toISOString(),a:act,c:col||'',n:n==null?'':n,x:String(x||'').slice(0,160)}); localStorage.setItem('pgnep_sc_journal',JSON.stringify(a.slice(-200))); }catch(e){} }
+
+/* ───── registre unifié (lecture) ───── */
+function deadUsers(){ return lsj('pgnep_deleted_users',[]); }
+function tombAny(c,i){
+  i=String(i);
+  try{ if(W.PGDUR&&PGDUR.isTomb(c,i)) return true; }catch(e){}
+  try{ if(W.PGSD){ var t=PGSD.tombs(); if(t&&t[c]&&t[c][i]) return true; } }catch(e){}
+  try{ if(W.PGANTID){ var a=PGANTID.tomb(); if(a&&a[c]&&a[c][i]) return true; } }catch(e){}
+  if(c==='eleves'){ try{ if(W.PGTOMB&&TBS()[i]) return true; }catch(e){} }
+  if(c==='users'){ try{ if(deadUsers().indexOf(i)>=0) return true; }catch(e){} }
+  return false;
+}
+var tbsC=null,tbsT=0;
+function TBS(){ var n=Date.now(); if(!tbsC||n-tbsT>1500){ tbsC={}; try{ PGTOMB.liste().forEach(function(x){ tbsC[String(x.id)]=1; }); }catch(e){} tbsT=n; } return tbsC; }
+
+/* ───── levée unifiée ───── */
+function reviveAll(c,i){
+  i=String(i);
+  try{ if(W.PGDUR) PGDUR.release(c,i); }catch(e){}
+  try{ if(W.PGSD){ var t=PGSD.tombs(); if(t&&t[c]&&t[c][i]){ delete t[c][i]; localStorage.setItem('pgnep_tomb_perm',JSON.stringify(t)); }
+        if(W._fb&&W._fb.set){ var k=c+'__'+i; var p=W._fb.set('tombeaux',k,{id:k,col:'',rid:null,t:0}); if(p&&p.catch) p.catch(function(){}); } } }catch(e){}
+  try{ if(W.PGANTID){ var a=PGANTID.tomb(); if(a&&a[c]&&a[c][i]){ delete a[c][i]; localStorage.setItem('pgnep_tomb',JSON.stringify(a)); } } }catch(e){}
+  try{ if(c==='eleves'&&W.PGTOMB){ PGTOMB.release(i); tbsT=0; } }catch(e){}
+  try{ if(c==='users'){ var d=deadUsers(),n=d.filter(function(x){ return x!==i; }); if(n.length!==d.length){ localStorage.setItem('pgnep_deleted_users',JSON.stringify(n)); try{ var q=W._fb&&W._fb.del&&W._fb.del('deleted_users',i); if(q&&q.catch) q.catch(function(){}); }catch(e){} } } }catch(e){}
+  jr('levee',c,1,i);
+}
+
+/* ───── geste utilisateur / chargement en cours ───── */
+var lastG=0,lastLoad=0,loading=false,lastListen=0;
+['click','keydown','submit','change','touchend','pointerup'].forEach(function(t){ W.addEventListener(t,function(){ lastG=Date.now(); },true); });
+function gesture(){ return Date.now()-lastG<2500; }
+function busyLoad(){ return loading||Date.now()-lastLoad<4000; }
+
+/* ───── signature légère des fiches fantômes ───── */
+function sigOf(x){ try{ return JSON.stringify(x,function(k,v){ return k==='_maj'?undefined:v; }); }catch(e){ return ''; } }
+var SEEN={};
+function refreshSeen(){
+  var d=DBo(); if(!d) return;
+  ALL.forEach(function(c){ var a=d[c]; if(!Array.isArray(a)) return;
+    for(var i=0;i<a.length;i++){ var x=a[i]; if(!x) continue; var id=rid(c,x); if(id&&tombAny(c,id)){ var k=c+'/'+id; if(SEEN[k]===undefined) SEEN[k]=sigOf(x); } } });
+}
+
+/* ───── 1) levée sur action volontaire ───── */
+var lastCount={};
+function afterSave(col){
+  var d=DBo(); if(!d||!Array.isArray(d[col])) return;
+  var arr=d[col],n=arr.length,shrank=lastCount[col]!==undefined&&n<lastCount[col]; lastCount[col]=n;
+  if(shrank) mirrorNow(col);
+  if(!gesture()||busyLoad()) { return; }
+  var up=[];
+  for(var i=0;i<arr.length;i++){ var x=arr[i]; if(!x) continue; var id=rid(col,x); if(!id||!tombAny(col,id)) continue;
+    var k=col+'/'+id,s=sigOf(x); if(SEEN[k]===s) continue;                 /* fantôme inchangé : on ne le ressuscite pas */
+    up.push([id,x]); SEEN[k]=s; }
+  if(!up.length) return;
+  up.forEach(function(u){ reviveAll(col,u[0]); });
+  setTimeout(function(){
+    up.forEach(function(u){ try{ if(W._fb&&W._fb.set){ var cp=JSON.parse(JSON.stringify(u[1])); cp.restored_at=new Date().toISOString(); var p=W._fb.set(col,u[0],cp);   /* champ ajouté : la file d'envoi ignore une fiche identique à la dernière envoyée */ if(p&&p.catch) p.catch(function(){}); } }catch(e){} });
+    try{ if(W.PGSYNC&&PGSYNC.flush) PGSYNC.flush(false); }catch(e){}
+  },60);
+  jr('reecriture-volontaire',col,up.length,up.slice(0,3).map(function(u){return u[0];}).join(','));
+}
+function wrapSave(){
+  var o=W.save; if(typeof o!=='function'||o.__pgsc) return false;
+  var w=function(key){ var r=o.apply(this,arguments); try{ if(ALL.indexOf(key)>=0){ var k=key; setTimeout(function(){ try{ afterSave(k); scheduleReconcile(k); }catch(e){ console.warn('[PGSC]',e); } },0); } }catch(e){} return r; };
+  w.__pgsc=1; Object.keys(o).forEach(function(p){ try{ w[p]=o[p]; }catch(e){} }); W.save=w; try{ (0,eval)('save=window.save'); }catch(e){} return true;
+}
+
+/* ───── IndexedDB : fiches connues du serveur + miroir immédiat ───── */
+var KN={},knP=null,knDirty={};
+function idbOpen(){ return new Promise(function(res,rej){ if(!W.indexedDB){ rej(new Error('idb')); return; } var r=indexedDB.open('pgnep-sc',1);
+  r.onupgradeneeded=function(){ r.result.createObjectStore('known'); }; r.onsuccess=function(){ res(r.result); }; r.onerror=function(){ rej(r.error); }; }); }
+function ensureKnown(){
+  if(knP) return knP;
+  knP=idbOpen().then(function(db){ return Promise.all(KC.map(function(c){ return new Promise(function(res){ var q=db.transaction('known','readonly').objectStore('known').get(c); q.onsuccess=function(){ KN[c]=new Set(q.result||[]); res(); }; q.onerror=function(){ KN[c]=new Set(); res(); }; }); })); })
+    .catch(function(){ KC.forEach(function(c){ if(!KN[c]) KN[c]=new Set(); }); });
+  return knP;
+}
+var persT=null;
+function persistSoon(c){ knDirty[c]=1; clearTimeout(persT); persT=setTimeout(function(){ idbOpen().then(function(db){ Object.keys(knDirty).forEach(function(k){ try{ db.transaction('known','readwrite').objectStore('known').put(Array.from(KN[k]||[]),k); }catch(e){} }); knDirty={}; }).catch(function(){}); },2500); }
+function addK(c,i){ if(KC.indexOf(c)<0||i==null) return; (KN[c]||(KN[c]=new Set())).add(String(i)); persistSoon(c); }
+function mirrorNow(col){
+  try{ var arr=(DBo()||{})[col]; if(!Array.isArray(arr)||KC.indexOf(col)<0&&col!=='users') return;
+    var o=indexedDB.open('pgnep-conserv',1);
+    o.onupgradeneeded=function(){ var d=o.result; if(!d.objectStoreNames.contains('mirror')) d.createObjectStore('mirror'); if(!d.objectStoreNames.contains('backup')) d.createObjectStore('backup'); };
+    o.onsuccess=function(){ try{ o.result.transaction('mirror','readwrite').objectStore('mirror').put({t:Date.now(),n:arr.length,data:JSON.parse(JSON.stringify(arr))},col); }catch(e){} };
+  }catch(e){}
+}
+
+/* ───── 2) règle à 3 états ───── */
+var seeded={};
+function verifyAbsent(col,ids){
+  var c=W.PGSB&&PGSB.client; if(!c) return Promise.resolve([]);
+  var out=[],ch=[]; for(var i=0;i<ids.length;i+=100) ch.push(ids.slice(i,i+100));
+  return ch.reduce(function(p,part){ return p.then(function(){
+    return c.from('docs').select('id').eq('col',col).in('id',part).then(function(r){
+      if(!r||r.error||!Array.isArray(r.data)) throw new Error('verif');
+      var f={}; r.data.forEach(function(x){ f[String(x.id)]=1; }); part.forEach(function(x){ if(!f[x]) out.push(x); }); }); }); },Promise.resolve()).then(function(){ return out; },function(){ return []; });
+}
+function analyze(col,list){
+  return ensureKnown().then(function(){
+    var K=KN[col]||(KN[col]=new Set()),S=new Set(),i;
+    for(i=0;i<list.length;i++){ var id=rid(col,list[i]); if(id) S.add(id); }
+    var wasSeeded=!!seeded[col]||K.size>0, gone=[];
+    if(S.size>0&&K.size>0){ K.forEach(function(id){ if(!S.has(id)&&!tombAny(col,id)) gone.push(id); }); }
+    S.forEach(function(id){ K.add(id); }); seeded[col]=1; persistSoon(col);
+    if(!gone.length) return;
+    if(gone.length>Math.max(3,Math.floor(K.size*0.25))){ jr('ambigu',col,gone.length,'sur '+K.size+' : aucune suppression appliquée'); return; }
+    return verifyAbsent(col,gone).then(function(real){
+      if(!real.length) return;
+      real.forEach(function(id){ K.delete(id); try{ if(W.PGDUR){ PGDUR.mark(col,id,false); PGDUR.softDel(col,id).catch(function(){}); } }catch(e){} });
+      persistSoon(col); jr('supprime-ailleurs',col,real.length,real.slice(0,5).join(','));
+      notifSA('🧹 '+real.length+' fiche(s) ('+col+') supprimée(s) sur un autre appareil : elles ne seront plus renvoyées au serveur.','info');
+      setTimeout(function(){ try{ if(W.PGDUR) PGDUR.purge(); }catch(e){} },300);
+    });
+  }).catch(function(e){ jr('erreur-analyse',col,'',e&&e.message); });
+}
+function wrapFb(){
+  var fb=W._fb; if(!fb||fb.__pgsc||!W.PGSB||!PGSB.installed||typeof fb.getAll!=='function') return false;
+  var og=fb.getAll,ol=fb.listen;
+  fb.getAll=function(col){ var p=og.apply(this,arguments); if(KC.indexOf(col)<0||!p||!p.then) return p;
+    return Promise.resolve(p).then(function(list){ if(!Array.isArray(list)) return list; return analyze(col,list).then(function(){ return list; },function(){ return list; }); }); };
+  if(typeof ol==='function') fb.listen=function(col,cb){ return ol.call(this,col,function(d){ lastListen=Date.now(); var r=cb(d); try{ refreshSeen(); }catch(e){} return r; }); };
+  fb.__pgsc=1; return true;
+}
+function wrapWrite(){
+  var S=W.PGSB; if(!S||typeof S.write!=='function'||S.write.__pgsc) return false;
+  var o=S.write;
+  var w=function(rec){
+    var p=o.apply(this,arguments);
+    try{ if(rec&&rec.op==='set'&&KC.indexOf(rec.c)>=0&&rec.d&&rec.d._deleted!==true){ var id=String(rec.i!==undefined?rec.i:rec.id); var t=false; try{ t=!!(W.PGDUR&&PGDUR.isTomb(rec.c,id)); }catch(e){}
+        if(!t) Promise.resolve(p).then(function(){ addK(rec.c,id); },function(){}); } }catch(e){}
+    return p;
+  };
+  Object.keys(o).forEach(function(k){ try{ w[k]=o[k]; }catch(e){} }); w.__pgsc=1; S.write=w; return true;
+}
+function wrapLoad(){
+  var o=W._loadFirebaseDB; if(typeof o!=='function'||o.__pgsc) return false;
+  var w=function(){ loading=true; var done=function(){ loading=false; lastLoad=Date.now(); setTimeout(function(){ try{ PGDUR&&PGDUR.purge(); }catch(e){} refreshSeen(); },800); };
+    var r; try{ r=o.apply(this,arguments); }catch(e){ done(); throw e; }
+    Promise.resolve(r).then(done,done); return r; };
+  Object.keys(o).forEach(function(k){ try{ w[k]=o[k]; }catch(e){} }); w.__pgsc=1; W._loadFirebaseDB=w; try{ (0,eval)('_loadFirebaseDB=window._loadFirebaseDB'); }catch(e){} return true;
+}
+
+/* ───── 3) anti-faux-doublon : purge des fantômes avant contrôle ───── */
+function cleanGhosts(){ try{ if(W.PGDUR) PGDUR.purge(); }catch(e){} try{ if(W.PGTOMB) PGTOMB.scan(); }catch(e){} }
+function guardFn(name){
+  var f=W[name]; if(typeof f!=='function'||f.__pgscg) return false;
+  if(name==='saveEleve'&&!W.__pgadSaveDone) return false;        /* après le contrôle anti-doublon d'origine : notre purge passe avant lui */
+  var w=function(){ cleanGhosts(); return f.apply(this,arguments); };
+  Object.keys(f).forEach(function(k){ try{ w[k]=f[k]; }catch(e){} }); w.__pgscg=1; W[name]=w; try{ (0,eval)(name+'=window.'+name); }catch(e){} return true;
+}
+
+/* ───── 4) contrôle d'enregistrement ───── */
+var recT={};
+function scheduleReconcile(col){
+  if(KC.indexOf(col)<0||!gesture()) return;
+  clearTimeout(recT[col]); recT[col]=setTimeout(function(){ reconcile(col); },6000);
+}
+function reconcile(col){
+  try{
+    if(navigator.onLine===false||!W.PGSB||!PGSB.client||!seeded[col]) return;
+    var d=DBo(),arr=d&&d[col]; if(!Array.isArray(arr)) return; var K=KN[col]||new Set(),miss=[],i;
+    for(i=0;i<arr.length&&miss.length<300;i++){ var x=arr[i]; if(!x) continue; var id=rid(col,x); if(id&&!K.has(id)&&!tombAny(col,id)) miss.push(id); }
+    if(!miss.length) return;
+    var c=PGSB.client;
+    c.from('docs').select('id,data').eq('col',col).in('id',miss).then(function(r){
+      if(!r||r.error||!Array.isArray(r.data)) return;
+      var f={}; r.data.forEach(function(x){ f[String(x.id)]=x; });
+      var resend=0;
+      miss.forEach(function(id){
+        var s=f[id];
+        if(s){ if(s.data&&s.data._deleted===true){ var loc=arr.filter(function(y){ return rid(col,y)===id; })[0];
+              if(loc&&gesture()){ reviveAll(col,id); try{ var cq=JSON.parse(JSON.stringify(loc)); cq.restored_at=new Date().toISOString(); var p=W._fb.set(col,id,cq); if(p&&p.catch) p.catch(function(){}); resend++; }catch(e){} } }
+              else addK(col,id); return; }
+        var rec=arr.filter(function(y){ return rid(col,y)===id; })[0];
+        if(rec){ try{ var cr=JSON.parse(JSON.stringify(rec)); cr.sc_renvoi=new Date().toISOString(); var q=W._fb.set(col,id,cr); if(q&&q.catch) q.catch(function(){}); resend++; }catch(e){} }
+      });
+      if(resend){ jr('renvoi-controle',col,resend,''); }
+    },function(){});
+  }catch(e){}
+}
+
+/* ───── récupération depuis sauvegarde interne : jamais de fiche supprimée ───── */
+function wrapRecup(){
+  var C=W.PGCONS; if(!C||typeof C.recuperer!=='function'||C.recuperer.__pgsc) return false;
+  var o=C.recuperer; var w=function(){ var r=o.apply(this,arguments); Promise.resolve(r).then(function(){ cleanGhosts(); },function(){}); return r; }; w.__pgsc=1; C.recuperer=w; return true;
+}
+
+function tick(){ try{ wrapSave(); wrapFb(); wrapWrite(); wrapLoad(); wrapRecup(); guardFn('saveEleve'); guardFn('importExcel'); guardFn('saveImport'); }catch(e){} }
+var n0=0,iv=setInterval(function(){ n0++; tick(); if(n0>400) clearInterval(iv); },500);
+setInterval(tick,4000);
+setInterval(function(){ try{ if(DBo()&&me()) refreshSeen(); }catch(e){} },2500);
+W.addEventListener('online',function(){ setTimeout(function(){ KC.forEach(function(c){ reconcile(c); }); },3000); });
+W.PGSC={tombAny:tombAny,revive:reviveAll,analyze:analyze,verify:verifyAbsent,known:function(){ var o={}; KC.forEach(function(c){ o[c]=(KN[c]?KN[c].size:0); }); return o; },
+  journal:function(){ return lsj('pgnep_sc_journal',[]); },reconcile:reconcile,version:'1.0'};
+console.log('✅ PGNEP : cohérence suppressions / ajouts / synchronisation (PGSC 1.0)');
+})();
+</script>
+
+<script id="pgnep-filtre-classes-perimetre">
+/* ══════════════════════════════════════════════════════════════════════════
+   [pgnep-filtre-classes-perimetre] — PGCLF v1.0 — filtres de classes limités au périmètre de l'utilisateur (build .42)
+   100 % additif. Aucune donnée, aucun droit, aucun compte modifiés : seuls les menus déroulants « classe » sont verrouillés.
+     • Instituteur / bénévole : uniquement sa classe (ou ses niveaux en classe jumelée) ;
+     • Correspondant Fichier SECO : CM2 uniquement ;
+     • Directeur, correspondants, CPPP, coordinateur : uniquement les classes où leur périmètre compte des élèves ;
+     • Super Administrateur, cabinet, lecteur : aucune restriction.
+   Les autres classes restent visibles mais grisées et verrouillées (🔒), non sélectionnables. Une valeur verrouillée est ramenée à « Toutes ».
+   ══════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGCLF) return;
+var W=window,D=document,LV=['CP1','CP2','CE1','CE2','CM1','CM2'];
+var NEVER={'new-classe-user':1,'filt-user-classe':1,'sa-classe':1};      /* création de comptes / administration : non concernés */
+var FORM={'e-classe':1};                                                   /* formulaires de saisie : restreints seulement pour instituteur/SECO */
+function cu(){ try{ return (typeof getCurrentUserData==='function'&&getCurrentUserData())||null; }catch(e){ return null; } }
+function allowed(forForm){
+  var u=cu(); if(!u) return null;
+  if(u.role==='admin'||u.login==='diomande'||u.role==='cabinet'||u.role==='lecteur') return null;
+  if(u.role==='instituteur'||u.role==='benevole'){
+    var l=(u.org_type==='jumelee'&&Array.isArray(u.classes_val)&&u.classes_val.length)?u.classes_val.filter(Boolean):(u.structure_val?[u.structure_val]:[]);
+    return l.length?l:null;
+  }
+  if(u.role==='correspondant'&&(u.cf_fonction==='SECO'||(!u.cf_fonction&&u.ec_designe===true))) return ['CM2'];
+  if(forForm) return null;
+  var s=[]; try{ s=getScopeEleves()||[]; }catch(e){}
+  var set={}; s.forEach(function(e){ if(e&&e.classe) set[e.classe]=1; });
+  var a=LV.filter(function(c){ return set[c]; });
+  return a.length?a:null;
+}
+function isClassSelect(s){
+  if(!s||s.tagName!=='SELECT') return false;
+  var id=s.id||''; if(NEVER[id]) return false;
+  if(!/classe/i.test(id)&&!FORM[id]) return false;
+  var n=0; for(var i=0;i<s.options.length;i++){ var v=s.options[i].dataset.pgclf||s.options[i].value||s.options[i].textContent; if(LV.indexOf(String(v).trim())>=0) n++; }
+  return n>=2;
+}
+function applyTo(s,al){
+  var changed=false,i,o,orig;
+  for(i=0;i<s.options.length;i++){
+    o=s.options[i]; orig=o.dataset.pgclf||o.value||o.textContent.replace(/^🔒\s*/,'').trim();
+    if(LV.indexOf(orig)<0) continue;
+    if(!o.dataset.pgclf){ o.dataset.pgclf=orig; o.value=orig; }
+    var lock=!!al&&al.indexOf(orig)<0;
+    if(lock){ if(!o.disabled||!o.dataset.pgl){ o.disabled=true; o.dataset.pgl='1'; o.textContent='🔒 '+orig; o.style.color='#9CA3AF'; } }
+    else if(o.dataset.pgl){ o.disabled=false; delete o.dataset.pgl; o.textContent=orig; o.style.color=''; }
+  }
+  var cur=s.options[s.selectedIndex];
+  if(al&&cur&&cur.disabled){
+    var tgt=null; for(i=0;i<s.options.length;i++){ if(!s.options[i].disabled&&(s.options[i].value===''||al.indexOf(s.options[i].value)>=0)){ tgt=i; break; } }
+    if(al.length===1){ for(i=0;i<s.options.length;i++) if(s.options[i].value===al[0]&&!s.options[i].disabled){ tgt=i; break; } }
+    if(tgt!=null){ s.selectedIndex=tgt; changed=true; }
+  }
+  return changed;
+}
+var busy=false;
+function apply(){
+  if(busy) return; busy=true;
+  try{
+    var sels=D.querySelectorAll('select'),i,s,ch=[];
+    for(i=0;i<sels.length;i++){ s=sels[i]; if(!isClassSelect(s)) continue;
+      var al=allowed(!!FORM[s.id]); if(applyTo(s,al)) ch.push(s); }
+    ch.forEach(function(s){ try{ s.dispatchEvent(new Event('change',{bubbles:true})); }catch(e){} });
+  }catch(e){ console.warn('[PGCLF]',e); }
+  busy=false;
+}
+/* protection : une valeur verrouillée est refusée même si elle arrive par clavier ou par script d'interface */
+D.addEventListener('change',function(ev){ var s=ev.target; if(!s||s.tagName!=='SELECT'||!isClassSelect(s)) return; var al=allowed(!!FORM[s.id]); if(al){ var o=s.options[s.selectedIndex]; if(o&&o.disabled){ applyTo(s,al); } } },true);
+function wrapShow(){ var o=W.showPage; if(typeof o!=='function'||o.__pgclf) return; var w=function(){ var r=o.apply(this,arguments); setTimeout(apply,60); setTimeout(apply,600); return r; }; w.__pgclf=1; Object.keys(o).forEach(function(k){ try{ w[k]=o[k]; }catch(e){} }); W.showPage=w; try{ (0,eval)('showPage=window.showPage'); }catch(e){} }
+var n=0,iv=setInterval(function(){ n++; wrapShow(); apply(); if(n>60) clearInterval(iv); },500);
+setInterval(function(){ wrapShow(); apply(); },2500);
+W.PGCLF={apply:apply,allowed:allowed,version:'1.0'};
+})();
+</script>
+
 <script id="pgnep-synchro-perimetre">
 /* ═════════════════════════════════════════════════════════════════════════
    [pgnep-synchro-perimetre] — MESSAGES DE SYNCHRO DE MASSE RÉSERVÉS AU SUPER ADMINISTRATEUR (build 2026.12.11.25) — 100 % additif
