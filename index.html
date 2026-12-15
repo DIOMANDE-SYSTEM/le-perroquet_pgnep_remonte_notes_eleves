@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.14.42">
+<meta name="pgnep-build" content="2026.12.15.46">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -40567,6 +40567,326 @@ function wrapShow(){ var o=W.showPage; if(typeof o!=='function'||o.__pgclf) retu
 var n=0,iv=setInterval(function(){ n++; wrapShow(); apply(); if(n>60) clearInterval(iv); },500);
 setInterval(function(){ wrapShow(); apply(); },2500);
 W.PGCLF={apply:apply,allowed:allowed,version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-bulletins-groupes-pdf">
+/* ══════════════════════════════════════════════════════════════════════════
+   [pgnep-bulletins-groupes-pdf] — PGBP v1.1 — bulletins groupés : sélection rapide, conversion PDF, partage WhatsApp / e-mail
+   100 % additif : complète l'onglet « 👥 Groupée » de Bulletins de notes (module PGBG). L'impression individuelle et
+   l'impression groupée existantes sont inchangées ; les bulletins sont produits par les fonctions existantes
+   (genBulletin / printBulletinDFA) : notes, moyennes, rangs, barèmes et présentation strictement identiques.
+   FORMAT DES PDF : A4 portrait 210 × 297 mm · 1 bulletin = 1 page · marges 8 mm · pages JPEG (rapide/standard/haute) ·
+   « un seul PDF groupé » ou « un PDF par élève » (archive .zip). Traitement 100 % local (hors ligne) : rien n'est envoyé à un serveur.
+   Périmètre : uniquement les élèves du périmètre de l'utilisateur (liste du module PGBG).
+   ══════════════════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.PGBP) return;
+var W=window,D=document;
+function $(i){ return D.getElementById(i); }
+function ev(n){ try{ return (0,eval)(n); }catch(e){} }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function notif(m,t){ try{ (typeof showNotif==='function'?showNotif:alert)(m,t||'success'); }catch(e){} }
+var QUAL={rapide:{sc:1.2,q:0.66,l:'Rapide (≈ 96 dpi, léger : WhatsApp / e-mail)'},standard:{sc:1.6,q:0.74,l:'Standard (≈ 150 dpi)'},haute:{sc:2.2,q:0.9,l:'Haute (≈ 200 dpi, impression)'}};
+var busy=false,ST={collect:0,canvas:0,jpeg:0,pdf:0};
+
+/* ── styles ── */
+var st=D.createElement('style');
+st.textContent='#pgbp-box{display:none;margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5d0}#page-bulletins .pgbg-grp #pgbp-box{display:block}'+
+ '#pgbp-box h4{margin:0 0 6px;font-size:12px;color:#006B3F}.pgbp-chips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px}'+
+ '.pgbp-chips button{border:1px solid #006B3F;background:#fff;color:#006B3F;border-radius:14px;padding:4px 11px;font:700 11.5px inherit;font-family:inherit;cursor:pointer}'+
+ '.pgbp-chips button:active{background:#006B3F;color:#fff}'+
+ '#pgbp-box select{width:100%;box-sizing:border-box;padding:7px;margin:0 0 6px;border:1px solid #d7dde3;border-radius:8px;font:inherit;font-size:12px}'+
+ '#pgbp-box .pgbp-b{display:block;width:100%;border:0;border-radius:9px;padding:10px;margin-top:6px;font:700 13px inherit;font-family:inherit;color:#fff;cursor:pointer;background:#2563EB}'+
+ '#pgbp-box .pgbp-b:disabled{opacity:.45;cursor:not-allowed}#pgbp-fmt{font-size:10.5px;color:#64748B;line-height:1.4;margin-top:6px}#pgbp-st{font-size:11px;color:#64748B;min-height:14px;margin-top:5px}'+
+ '#pgbp-adv .pgbp-advc{overflow-x:auto;font-size:11px;color:#334155;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:7px;margin-top:6px}#pgbp-adv table{width:100%;min-width:250px;border-collapse:collapse;margin-top:5px;font-size:10.5px;text-align:center}#pgbp-adv th,#pgbp-adv td{border-bottom:1px solid #E2E8F0;padding:3px 2px}#pgbp-adv button{font-size:10.5px;padding:3px 7px;border:0;border-radius:6px;background:#006B3F;color:#fff;cursor:pointer}@media print{#pgbp-box{display:none!important}}';
+D.head.appendChild(st);
+
+/* ── interface ── */
+function build(){
+  var p=$('pgbg-panel'); if(!p) return false; if($('pgbp-box')) return true;
+  var b=D.createElement('div'); b.id='pgbp-box';
+  b.innerHTML='<h4>⚡ Sélection rapide</h4><div class="pgbp-chips" id="pgbp-chips"><button type="button" data-n="20">20 élèves</button><button type="button" data-n="30">30 élèves</button><button type="button" data-n="40">40 élèves</button><button type="button" data-n="all">Tout sélectionner</button><button type="button" data-n="0">Effacer</button></div>'+
+   '<h4>🧾 Mise en page (impression groupée et PDF)</h4>'+
+   '<select id="pgbp-up" aria-label="Bulletins par page"><option value="auto">🤖 Automatique (le plus économe et lisible)</option><option value="1">1 bulletin par page (mise en page habituelle)</option><option value="2">2 bulletins par page</option><option value="3">3 bulletins par page</option><option value="4">4 bulletins par page</option></select>'+
+   '<div id="pgbp-upn"></div><button type="button" class="pgbp-b" id="pgbp-an" style="background:#475569;margin-top:6px">🔍 Analyser la sélection et proposer</button><div id="pgbp-adv"></div>'+
+   '<h4>📄 Conversion en PDF et partage</h4>'+
+   '<select id="pgbp-mode" aria-label="Type de fichier"><option value="one">Un seul PDF groupé</option><option value="each">Un PDF par élève (archive .zip)</option></select>'+
+   '<select id="pgbp-q" aria-label="Qualité"><option value="rapide">'+QUAL.rapide.l+'</option><option value="standard">'+QUAL.standard.l+'</option><option value="haute">'+QUAL.haute.l+'</option></select>'+
+   '<button type="button" class="pgbp-b" id="pgbp-go" style="background:#006B3F" disabled>📄 Convertir en PDF et partager</button>'+
+   '<button type="button" class="pgbp-b" id="pgbp-gd" style="background:#EA580C" disabled>🎓 Convertir les DFA en PDF et partager</button>'+
+   '<div id="pgbp-fmt">Format : <b>A4 portrait 210 × 297 mm</b> · 1 bulletin = 1 page · marges 8 mm · pages JPEG. Traitement local (rien n’est envoyé à un serveur) ; partage WhatsApp / e-mail ensuite.</div><div id="pgbp-st"></div>';
+  p.appendChild(b);
+  $('pgbp-chips').addEventListener('click',function(e){ var t=e.target.closest&&e.target.closest('button[data-n]'); if(t) quick(t.getAttribute('data-n')); });
+  $('pgbp-go').onclick=function(){ run('bul'); }; $('pgbp-gd').onclick=function(){ run('dfa'); };
+  var u=$('pgbp-up'); try{ var sv=localStorage.getItem('pgbp_up'); if(sv&&/^([1-4]|auto)$/.test(sv)) u.value=sv; }catch(e){}
+  u.onchange=function(){ try{ localStorage.setItem('pgbp_up',u.value); }catch(e){} fmtNote(); };
+  $('pgbp-an').onclick=function(){ analyse(); };
+  $('pgbp-adv').addEventListener('click',function(e){ var t=e.target.closest&&e.target.closest('button[data-k]'); if(!t) return; u.value=t.getAttribute('data-k'); u.onchange(); });
+  fmtNote(); hook();
+  var c=$('pgbg-cnt'); if(c&&W.MutationObserver) new MutationObserver(sync).observe(c,{childList:true,characterData:true,subtree:true});
+  sync(); return true;
+}
+function upSel(){ var u=$('pgbp-up'); return u&&u.value==='auto'?'auto':String(upN()); }
+function upN(){ var u=$('pgbp-up'),n=u?parseInt(u.value,10):1; return n>=1&&n<=4?n:1; }
+function fmtNote(){ var v=upSel(),k=upN(),f=$('pgbp-fmt'),n=$('pgbp-upn');
+  if(n) n.textContent=v==='auto'?'L’analyse interne (hors connexion) mesure les bulletins puis choisit le nombre par page, l’orientation, les marges et l’échelle les plus économes en papier tout en restant lisibles.':(k===1?'Une page A4 portrait par bulletin (impression et PDF identiques à l’habitude).':'Orientation, marges et échelle ajustées automatiquement selon la taille réelle des bulletins ; rien n’est coupé ni supprimé ; repères de découpe en pointillés. Les boutons 🖨️ Imprimer ci-dessus suivent ce choix.');
+  if(f) f.innerHTML='Format : <b>A4 (210 × 297 mm)</b> · '+(v==='auto'?'1 à 4 bulletins par page selon l’analyse':(k===1?'1 bulletin = 1 page portrait':k+' bulletins par page'))+' · marges 5 à 10 mm ajustées · pages JPEG. Traitement local (rien n’est envoyé à un serveur) ; partage WhatsApp / e-mail ensuite.'; }
+function hook(){ [['pgbg-pr','bul'],['pgbg-pd','dfa']].forEach(function(a){ var b=$(a[0]); if(!b||b.__pgbp) return; var orig=b.onclick;
+  b.onclick=async function(e){ var v=upSel(); if(v==='1') return orig&&orig.call(this,e);
+    if(v!=='auto') return printUp(a[1],parseInt(v,10));
+    var self=this,k=1; try{ var list=ids(); if(list.length){ var M=await sampleMeasure(list,a[1]); k=recommend(M).k; } }catch(x){}
+    if(k===1) return orig&&orig.call(self,e); return printUp(a[1],k); };
+  b.__pgbp=1; }); }
+function ids(){ try{ return W.PGBG?PGBG.selection():[]; }catch(e){ return []; } }
+function sync(){ var n=ids().length; ['pgbp-go','pgbp-gd'].forEach(function(i){ var b=$(i); if(b) b.disabled=!n||busy; });
+  var g=$('pgbp-go'); if(g) g.textContent='📄 Convertir '+(n>1?'les '+n+' bulletins':(n?'le bulletin':'les bulletins'))+' en PDF et partager';
+  var d=$('pgbp-gd'); if(d) d.textContent='🎓 Convertir '+(n>1?'les '+n+' DFA':(n?'le DFA':'les DFA'))+' en PDF et partager'; }
+function boxes(){ return Array.prototype.slice.call(D.querySelectorAll('#pgbg-list input[type=checkbox][data-id]')); }
+function setCb(cb,on){ if(cb.checked!==on){ cb.checked=on; cb.dispatchEvent(new Event('change',{bubbles:true})); } }
+function quick(n){
+  var all=$('pgbg-allc'),bx=boxes().filter(function(x){ return !x.disabled; });
+  if(n==='all'){ if(all&&!all.checked){ all.checked=true; all.dispatchEvent(new Event('change',{bubbles:true})); } else bx.forEach(function(x){ setCb(x,true); }); return; }
+  if(all&&all.checked){ all.checked=false; all.dispatchEvent(new Event('change',{bubbles:true})); }
+  bx=boxes().filter(function(x){ return !x.disabled; });
+  var k=n==='0'?0:parseInt(n,10);
+  bx.forEach(function(x,i){ setCb(x,i<k); });
+  if(k&&bx.length<k) status('Seulement '+bx.length+' élève(s) avec notes dans cette liste.');
+}
+function status(t){ var s=$('pgbp-st'); if(s) s.textContent=t||''; }
+function tick(){ return new Promise(function(r){ setTimeout(r,0); }); }
+
+/* ── images partagées (poids du document) ── */
+var BL={};
+function shareImgs(html){
+  if(!W.URL||!URL.createObjectURL||!W.Blob) return html;
+  return html.replace(/src="(data:image\/([a-z+]+);base64,([A-Za-z0-9+\/=]{1500,}))"/g,function(m,all,ty,b64){
+    try{ var k=b64.length+':'+b64.slice(0,40)+b64.slice(-40),u=BL[k];
+      if(!u){ var bin=atob(b64),a=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i); u=BL[k]=URL.createObjectURL(new Blob([a],{type:'image/'+ty})); }
+      return 'src="'+u+'"'; }catch(e){ return m; }
+  });
+}
+function capture(fn){ var cap='',oo=W.open;
+  W.open=function(){ return {document:{write:function(x){ cap+=x; },close:function(){}},focus:function(){},print:function(){},close:function(){},addEventListener:function(){}}; };
+  try{ fn(); }finally{ W.open=oo; } return cap; }
+function cssOf(doc){ var o='',re=/<style[^>]*>([\s\S]*?)<\/style>/gi,m; while((m=re.exec(doc))) o+=m[1]+'\n'; return o; }
+
+/* ── collecte (mêmes fonctions que l'impression individuelle) ── */
+async function collect(kind,list){
+  var sel=$('bul-eleve'),pv=$('bulletin-preview'); if(!sel||!pv) throw new Error('menu Bulletins indisponible');
+  var prevSel=sel.value,prevHTML=pv.innerHTML,out=[],css='',skip=0;
+  try{
+    for(var i=0;i<list.length;i++){
+      var id=list[i]; sel.value=id; if(sel.value!==id){ skip++; continue; }
+      var html='';
+      if(kind==='bul'){ ev('genBulletin')(); var h=pv.innerHTML; if(h&&!/Aucune note trouvée|Sélectionner un élève/.test(h)) html=h; }
+      else{ var cap=capture(function(){ ev('printBulletinDFA')(); }),bb=/<body[^>]*>([\s\S]*?)<\/body>/i.exec(cap); if(bb){ html=bb[1]; if(!css) css=cssOf(cap); } }
+      if(!html){ skip++; continue; }
+      out.push({id:id,html:html});
+      if(i%8===7){ status('Préparation… '+(i+1)+' / '+list.length); await tick(); }
+    }
+    if(kind==='bul'&&out.length){ pv.innerHTML=out[0].html; var cap2=capture(function(){ ev('printBulletin')(); }); css=cssOf(cap2); }
+  }finally{ sel.value=prevSel; try{ pv.innerHTML=prevHTML; }catch(e){} }
+  return {items:out,css:css,skip:skip};
+}
+
+/* ── rendu : 1 bulletin = 1 page A4 ── */
+function frame(css){
+  var fr=D.createElement('iframe'); fr.setAttribute('aria-hidden','true'); fr.style.cssText='position:fixed;left:-10000px;top:0;width:794px;height:1200px;border:0;visibility:hidden';
+  D.body.appendChild(fr); var d=fr.contentDocument; d.open();
+  d.write('<!doctype html><html><head><meta charset="utf-8"><style>'+css+'\nbody{margin:0!important;padding:0!important;background:#fff!important}.pgbp-pg{width:794px;box-sizing:border-box;padding:20px;background:#fff}.bulletin{margin-bottom:0!important;page-break-after:auto!important}</style></head><body><div class="pgbp-pg" id="pgbp-cur"></div></body></html>');
+  d.close(); return fr;   /* une seule page dans le document à la fois : html2canvas ne clone que le bulletin en cours (temps linéaire) */
+}
+function imgsReady(d){ var im=Array.prototype.slice.call(d.images||[]); return Promise.race([Promise.all(im.map(function(i){ return i.complete?1:new Promise(function(r){ i.onload=i.onerror=r; }); })),new Promise(function(r){ setTimeout(r,2500); })]); }
+function safe(s){ return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)||'x'; }
+function eleveById(id){ try{ return (ev('DB').eleves||[]).filter(function(e){ return String(e.id)===String(id); })[0]||{}; }catch(e){ return {}; } }
+function newPdf(o){ var p=new W.jspdf.jsPDF({unit:'mm',format:'a4',orientation:o==='l'?'landscape':'portrait',compress:true}); try{ p.setProperties({title:'Bulletins scolaires — confidentiel',subject:'Bulletin scolaire (PERROQUET PGNEP)',author:'PERROQUET PGNEP',creator:'PERROQUET PGNEP 3.2'}); }catch(e){} return p; }
+/* ── analyse intelligente (100 % locale, hors connexion) : mesure réelle des bulletins → disposition optimale ── */
+var W0=195.8;   /* largeur naturelle d’un bulletin à l’impression (740 px = 195,8 mm) */
+function ncardOf(h){ var m=h.match(/class="bulletin[\s"]/g); return m?m.length:1; }
+function pickSample(items){ var by={},out=[]; items.forEach(function(x){ var c=(eleveById(x.id).classe||'');(by[c]||(by[c]=[])).push(x); });
+  Object.keys(by).forEach(function(c){ var a=by[c],n=a.length,ix=n<=4?a.map(function(_,i){ return i; }):[0,Math.floor(n/3),Math.floor(2*n/3),n-1]; ix.forEach(function(i){ out.push(a[i]); }); }); return out.slice(0,24); }
+async function measure(data){
+  var fr=frame(data.css),d=fr.contentDocument,host=d.getElementById('pgbp-cur'),M={amax:0.72,amean:0.72,fpx:9,cards:0,perStudent:1,sample:0};
+  try{
+    var its=data.items,pick=pickSample(its),tot=0; its.forEach(function(x){ tot+=ncardOf(x.html); });
+    host.innerHTML=pick.map(function(x){ return shareImgs(x.html); }).join(''); await imgsReady(d);
+    var cs=host.querySelectorAll('.bulletin'); if(!cs.length) cs=host.children;
+    var mx=0,sm=0,n=0,fm=99; Array.prototype.forEach.call(cs,function(c){ var r=c.getBoundingClientRect(); if(r.width>50&&r.height>50){ var a=r.height/r.width; if(a>mx) mx=a; sm+=a; n++;
+        if(n<=14){ Array.prototype.forEach.call(c.querySelectorAll('*'),function(el){ var own=''; for(var k=el.firstChild;k;k=k.nextSibling) if(k.nodeType===3) own+=k.nodeValue; if(own.trim().length>1){ var f=parseFloat(d.defaultView.getComputedStyle(el).fontSize); if(f>=5&&f<fm) fm=f; } }); } } });
+    if(n){ M.amax=mx; M.amean=sm/n; } if(fm<99) M.fpx=fm;
+    M.cards=tot; M.perStudent=its.length?tot/its.length:1; M.sample=n;
+  }catch(e){}
+  try{ fr.remove(); }catch(e){} return M; }
+function cardsFor(list,M){ try{ var notes=ev('DB').notes||[],evsel=($('bul-eval')||{}).value||'',by={},ok={}; list.forEach(function(id){ ok[id]=1; });
+    notes.forEach(function(n){ if(n&&ok[n.eleve_id]&&(!evsel||n.eval_type===evsel)) (by[n.eleve_id]||(by[n.eleve_id]={}))[n.eval_type]=1; });
+    var t=0; list.forEach(function(id){ t+=by[id]?Object.keys(by[id]).length:1; }); return t; }catch(e){ return Math.round(list.length*(M.perStudent||1)); } }
+async function sampleMeasure(list,kind){ var sm=[],by={}; list.forEach(function(id){ var c=eleveById(id).classe||''; (by[c]||(by[c]=[])).push(id); });
+  Object.keys(by).forEach(function(c){ var a=by[c],n=a.length; [0,Math.floor(n/2),n-1].forEach(function(i){ if(sm.indexOf(a[i])<0) sm.push(a[i]); }); });
+  var data=await collect(kind||'bul',sm.slice(0,18)); if(!data.items.length) return {amax:0.72,amean:0.72,fpx:9,cards:list.length,perStudent:1,sample:0};
+  var M=await measure(data); M.cards=cardsFor(list,M); return M; }
+/* toutes les dispositions possibles (orientation × grille × marges) → la plus grande échelle ; marge la plus large qui perd < 3 % */
+function evalK(M,k){
+  if(k<=1){ var w1=Math.min(194,281/M.amax); return {k:1,o:'p',c:1,r:1,m:8,g:0,cw:194,ch:281,Wd:w1,s:w1/W0,pt:M.fpx*0.75*w1/W0,pages:Math.max(1,M.cards)}; }
+  var grids=k===2?[['p',1,2],['l',2,1]]:k===3?[['p',1,3],['l',3,1]]:[['p',2,2],['l',2,2],['p',1,4],['l',4,1]],best=null;
+  grids.forEach(function(g){ var PW=g[0]==='l'?297:210,PH=g[0]==='l'?210:297,L=[[10,4],[8,4],[6,3],[5,3]].map(function(mg){ var cw=(PW-2*mg[0]-mg[1]*(g[1]-1))/g[1],ch=(PH-2*mg[0]-mg[1]*(g[2]-1))/g[2]; return {k:k,o:g[0],c:g[1],r:g[2],m:mg[0],g:mg[1],cw:cw,ch:ch,Wd:Math.min(cw,ch/M.amax)}; }),
+      top=L[2],pick=L[0].Wd>=0.97*top.Wd?L[0]:(L[1].Wd>=0.97*top.Wd?L[1]:top);
+    if(!best||pick.Wd>best.Wd*1.005) best=pick; });
+  best.s=best.Wd/W0; best.pt=M.fpx*0.75*best.s; best.pages=Math.ceil(Math.max(1,M.cards)/k); return best; }
+function rating(pt){ return pt>=7?['Très lisible','#15803D']:pt>=6?['Lisible','#4D7C0F']:pt>=5?['Limite','#B45309']:['Trop petit','#B91C1C']; }
+function recommend(M){ var best=evalK(M,1); [2,3,4].forEach(function(k){ var e=evalK(M,k); if(e.pt>=6) best=e; }); return best; }
+async function analyse(){
+  if(busy) return; var list=ids(); if(!list.length){ notif('Sélectionnez au moins un élève ayant des notes','error'); return; }
+  busy=true; sync(); status('Analyse des bulletins…'); var box=$('pgbp-adv');
+  try{ var M=await sampleMeasure(list,'bul'),rec=recommend(M),rows='';
+    for(var k=1;k<=4;k++){ var e=evalK(M,k),r=rating(e.pt),sv=Math.max(0,Math.round(100*(1-e.pages/Math.max(1,evalK(M,1).pages))));
+      rows+='<tr'+(e.k===rec.k?' style="background:#ECFDF5;font-weight:700"':'')+'><td>'+k+(e.k===rec.k?' ⭐':'')+'</td><td style="white-space:nowrap">'+(e.o==='l'?'↔ Paysage':'↕ Portrait')+'<br><small>'+e.m+' mm</small></td><td>'+Math.round(e.s*100)+' %</td><td style="color:'+r[1]+'">'+e.pt.toFixed(1)+' pt<br><small>'+r[0]+'</small></td><td>'+e.pages+'</td><td>'+(sv?'−'+sv+' %':'—')+'</td><td><button type="button" data-k="'+k+'">Choisir</button></td></tr>'; }
+    if(box) box.innerHTML='<div class="pgbp-advc"><b>🤖 Analyse : '+M.cards+' bulletin'+(M.cards>1?'s':'')+' à imprimer</b> · taille mesurée sur '+M.sample+' bulletins · texte le plus petit : '+M.fpx.toFixed(0)+' px<table><tr><th>Par<br>page</th><th>A4 · marge</th><th>Échelle</th><th>Texte<br>min.</th><th>Pages</th><th>Papier<br>gagné</th><th></th></tr>'+rows+'</table>'+
+      '<div style="margin-top:5px">✅ <b>Conseil : '+rec.k+' bulletin'+(rec.k>1?'s':'')+' par page</b>, A4 '+(rec.o==='l'?'paysage':'portrait')+', marges '+rec.m+' mm → '+rec.pages+' page'+(rec.pages>1?'s':'')+'. <button type="button" data-k="'+rec.k+'">Appliquer ce conseil</button></div></div>';
+    status('Analyse terminée.');
+  }catch(e){ console.error(e); notif('⚠️ Analyse impossible : '+(e&&e.message||e),'error'); status(''); }
+  finally{ busy=false; sync(); } }
+function pager(lay,k){ return {pdf:newPdf(lay.o),k:k,lay:lay,i:0,pages:0}; }
+function put(P,url,cv){
+  var k=P.k,lay=P.lay;
+  if(k===1){ if(P.i>0) P.pdf.addPage('a4','portrait'); place(P.pdf,url,cv); P.i++; P.pages=P.i; return; }
+  var pos=P.i%k; if(P.i>0&&pos===0) P.pdf.addPage('a4',lay.o==='l'?'landscape':'portrait');
+  var m=lay.m,g=lay.g,cw=lay.cw,ch=lay.ch,x0=m+(pos%lay.c)*(cw+g),y0=m+Math.floor(pos/lay.c)*(ch+g),asp=cv.height/cv.width,w=Math.min(lay.Wd,cw),h=w*asp;
+  if(h>ch){ h=ch; w=h/asp; }
+  P.pdf.addImage(url,'JPEG',x0+(cw-w)/2,y0+(ch-h)/2,w,h,undefined,'FAST');
+  try{ P.pdf.setDrawColor(203,213,225); P.pdf.setLineWidth(0.2); P.pdf.setLineDash([1.5,1.5],0); P.pdf.rect(x0,y0,cw,ch); P.pdf.setLineDash([],0); }catch(e){}
+  P.i++; P.pages=Math.ceil(P.i/k); }
+function place(pdf,url,cv){ var mw=194,mh=281,w=mw,h=w*cv.height/cv.width; if(h>mh){ h=mh; w=h*cv.width/cv.height; } pdf.addImage(url,'JPEG',(210-w)/2,8,w,h,undefined,'FAST'); }
+
+async function render(kind,data,mode,qual,k,lay0){
+  k=k||1; var q=QUAL[qual]||QUAL.rapide,items=data.items;
+  await (W.PGPREP&&PGPREP.makePdf?PGPREP.makePdf('<p>.</p>',{}).catch(function(){}):Promise.resolve());   /* charge html2canvas / jsPDF (intégrés, hors ligne) */
+  if(!W.html2canvas||!(W.jspdf&&W.jspdf.jsPDF)) throw new Error('moteur PDF indisponible');
+  var fr=frame(data.css),d=fr.contentDocument,host=d.getElementById('pgbp-cur');
+  var lay=lay0||(k>1?evalK(await measure(data),k):{o:'p',c:1,r:1,m:8,g:0});
+  var per=Math.max(1,Math.min(8,Math.floor(14e6/((794*q.sc)*(1123*q.sc))))),one=mode==='one'?pager(lay,k):null,files=[],done=0,pages=0,pd=k>1?0:Math.round(20*q.sc);
+  function ncard(h){ var m=h.match(/class="bulletin[\s"]/g); return m?m.length:1; }
+  try{
+    var s0=0;
+    while(s0<items.length){
+      var chunk=[],cards=0;
+      while(s0+chunk.length<items.length){ var nx=items[s0+chunk.length],nc=ncard(nx.html); if(chunk.length&&cards+nc>per) break; chunk.push(nx); cards+=nc; }
+      host.innerHTML=chunk.map(function(x,kk){ return '<div class="pgbp-one" data-k="'+kk+'" style="background:#fff">'+shareImgs(x.html)+'</div>'; }).join('');
+      if(s0===0||(d.images.length&&!d.images[0].complete)) await imgsReady(d);
+      var T0=performance.now(),cv=await W.html2canvas(host,{scale:q.sc,backgroundColor:'#ffffff',useCORS:true,logging:false,windowWidth:794,imageTimeout:2000}),T1=performance.now();
+      var hb=host.getBoundingClientRect(),nodes=host.querySelectorAll(':scope>.pgbp-one');
+      for(var kk=0;kk<chunk.length;kk++){
+        var i=s0+kk,cs=nodes[kk].querySelectorAll('.bulletin'),list=cs.length?Array.prototype.slice.call(cs):[nodes[kk]],P=one||pager(lay,k);
+        for(var c=0;c<list.length;c++){
+          var r=list[c].getBoundingClientRect(),top=Math.max(0,Math.round((r.top-hb.top)*q.sc)),hh=Math.max(1,Math.min(cv.height-top,Math.round(r.height*q.sc)));
+          var c2=D.createElement('canvas'); c2.width=cv.width; c2.height=hh+2*pd; var cx=c2.getContext('2d'); cx.fillStyle='#fff'; cx.fillRect(0,0,c2.width,c2.height);
+          cx.drawImage(cv,0,top,cv.width,hh,0,pd,cv.width,hh);
+          put(P,c2.toDataURL('image/jpeg',q.q),c2); c2.width=c2.height=0;
+        }
+        if(!one){ pages+=P.pages; var e=eleveById(items[i].id); files.push({name:(kind==='dfa'?'DFA_':'Bulletin_')+safe(e.nom)+'_'+safe(e.prenoms)+'_'+safe(e.classe)+'.pdf',u8:new Uint8Array(P.pdf.output('arraybuffer'))}); }
+      }
+      ST.canvas+=T1-T0; ST.jpeg+=performance.now()-T1; done+=chunk.length; s0+=chunk.length; cv.width=cv.height=0;
+      status('Conversion PDF… '+done+' / '+items.length); await tick();
+    }
+  }finally{ try{ fr.remove(); }catch(e){} }
+  var desc=k===1?'A4 portrait, 1 bulletin par page':'A4 '+(lay.o==='l'?'paysage':'portrait')+', '+k+' bulletins par page, marges '+lay.m+' mm, échelle '+Math.round((lay.s||0)*100)+' %';
+  if(one) return {blob:one.pdf.output('blob'),n:items.length,pages:one.pages,desc:desc,lay:lay};
+  return {files:files,n:items.length,pages:pages,desc:desc,lay:lay};
+}
+
+/* ── archive .zip (sans compression : les PDF sont déjà compressés) ── */
+var CT=null; function crc(u8){ if(!CT){ CT=[]; for(var n=0;n<256;n++){ var c=n; for(var k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1; CT[n]=c>>>0; } } var c2=0xFFFFFFFF; for(var i=0;i<u8.length;i++) c2=CT[(c2^u8[i])&255]^(c2>>>8); return (c2^0xFFFFFFFF)>>>0; }
+function zip(files){
+  var enc=new TextEncoder(),parts=[],cen=[],off=0,dt=new Date(),tm=(dt.getHours()<<11)|(dt.getMinutes()<<5)|(dt.getSeconds()>>1),dd=((dt.getFullYear()-1980)<<9)|((dt.getMonth()+1)<<5)|dt.getDate();
+  function u16(v){ return [v&255,(v>>8)&255]; } function u32(v){ return [v&255,(v>>8)&255,(v>>16)&255,(v>>>24)&255]; }
+  var seen={};
+  files.forEach(function(f){ var nm=f.name,k=1; while(seen[nm]){ nm=f.name.replace(/\.pdf$/,'')+'_'+(++k)+'.pdf'; } seen[nm]=1; var nb=enc.encode(nm),c=crc(f.u8);
+    var h=new Uint8Array([].concat([0x50,0x4b,3,4],u16(20),u16(0x0800),u16(0),u16(tm),u16(dd),u32(c),u32(f.u8.length),u32(f.u8.length),u16(nb.length),u16(0)));
+    parts.push(h,nb,f.u8);
+    cen.push(new Uint8Array([].concat([0x50,0x4b,1,2],u16(20),u16(20),u16(0x0800),u16(0),u16(tm),u16(dd),u32(c),u32(f.u8.length),u32(f.u8.length),u16(nb.length),u16(0),u16(0),u16(0),u16(0),u32(0),u32(off))),nb);
+    off+=h.length+nb.length+f.u8.length; });
+  var cl=0; cen.forEach(function(x){ cl+=x.length; parts.push(x); });
+  parts.push(new Uint8Array([].concat([0x50,0x4b,5,6],u16(0),u16(0),u16(files.length),u16(files.length),u32(cl),u32(off),u16(0))));
+  return new Blob(parts,{type:'application/zip'});
+}
+
+/* ── fenêtre de partage : chaque bouton = nouveau geste (exigé par Android / iOS) ── */
+function dl(b,n){ var a=D.createElement('a'); a.href=URL.createObjectURL(b); a.download=n; D.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },8000); }
+function mo(n){ return (n/1048576).toFixed(n>1048576*10?0:1)+' Mo'; }
+function dialog(res,kind,label,files,dlBlob,dlName,secs){
+  var old=$('pgbp-dlg'); if(old) old.remove();
+  var total=files.reduce(function(s,f){ return s+f.size; },0),can=false;
+  try{ can=!!(navigator.share&&navigator.canShare&&navigator.canShare({files:files})); }catch(e){}
+  var txt='Bulletins scolaires — document confidentiel (PDF en pièce jointe) — PERROQUET PGNEP',tx=encodeURIComponent(txt);
+  var bs='display:block;width:100%;padding:12px;margin:7px 0;border:0;border-radius:10px;font:700 14px system-ui,Arial;color:#fff;cursor:pointer;text-align:center;box-sizing:border-box';
+  var o=D.createElement('div'); o.id='pgbp-dlg'; o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2147483600;display:flex;align-items:center;justify-content:center;padding:14px;font-family:system-ui,Arial,sans-serif';
+  o.innerHTML='<div style="background:#fff;border-radius:14px;padding:18px;max-width:380px;width:100%;max-height:92vh;overflow:auto"><b style="font-size:15px">✅ '+esc(label)+'</b>'+
+   '<p style="font-size:12px;color:#475569;margin:6px 0">'+res.n+' élève'+(res.n>1?'s':'')+' · '+res.pages+' page'+(res.pages>1?'s':'')+' · '+mo(total)+' · prêt en '+secs.toFixed(1)+' s · '+esc(res.desc||'A4 portrait, 1 bulletin par page')+'</p>'+
+   '<p style="font-size:11px;color:#B45309;background:#FEF3C7;border-radius:8px;padding:6px 8px;margin:6px 0">🔒 Documents confidentiels : ne les envoyer qu’aux parents / tuteurs concernés ou à l’administration. '+(total>20*1048576?'<br>⚠️ Fichier volumineux : certaines messageries e-mail refusent plus de 20 Mo — préférez « Un PDF par élève » ou la qualité Rapide.':'')+'</p>'+
+   '<p style="font-size:12px;color:#475569;margin:6px 0 8px">'+(can?'Choisissez l’application : le(s) fichier(s) seront joints automatiquement.':'Le fichier sera téléchargé ; joignez-le ensuite dans WhatsApp ou votre e-mail.')+'</p>'+
+   '<button id="pgbp-wa" style="'+bs+';background:#25D366">💬 Partager par WhatsApp</button><button id="pgbp-ml" style="'+bs+';background:#2563EB">✉️ Envoyer par e-mail</button>'+
+   (can?'<button id="pgbp-any" style="'+bs+';background:#475569">📤 Autres applications…</button>':'')+
+   '<button id="pgbp-dl" style="'+bs+';background:#006B3F">⬇️ Télécharger '+(dlName.slice(-4)==='.zip'?'l’archive .zip':'le PDF')+'</button><button id="pgbp-x" style="'+bs+';background:#E2E8F0;color:#0F172A">Fermer</button></div>';
+  D.body.appendChild(o);
+  function shareNow(){ return navigator.share({files:files,title:label,text:txt}).catch(function(e){ if(e&&e.name==='AbortError') return; dl(dlBlob,dlName); }); }
+  o.querySelector('#pgbp-wa').onclick=function(){ if(can) shareNow(); else{ dl(dlBlob,dlName); setTimeout(function(){ W.open('https://wa.me/?text='+tx,'_blank'); },500); notif('Fichier téléchargé : joignez-le dans WhatsApp.','info'); } };
+  o.querySelector('#pgbp-ml').onclick=function(){ if(can) shareNow(); else{ dl(dlBlob,dlName); setTimeout(function(){ location.href='mailto:?subject='+encodeURIComponent(label)+'&body='+tx; },500); notif('Fichier téléchargé : joignez-le à votre e-mail.','info'); } };
+  if(can) o.querySelector('#pgbp-any').onclick=shareNow;
+  o.querySelector('#pgbp-dl').onclick=function(){ dl(dlBlob,dlName); };
+  o.querySelector('#pgbp-x').onclick=function(){ o.remove(); }; o.addEventListener('click',function(e){ if(e.target===o) o.remove(); });
+}
+
+/* ── impression groupée 2 / 3 / 4 bulletins par page ── */
+async function printUp(kind,kForced){
+  if(busy) return; var list=ids(); if(!list.length){ notif('Sélectionnez au moins un élève ayant des notes','error'); return; }
+  var k=kForced||upN(); if(k<2) return;
+  var w=W.open('','_blank'); if(!w){ notif('Autorisez les fenêtres pop-up pour imprimer.','error'); return; }
+  try{ w.document.write('<html><body style="font-family:Arial;padding:30px">Préparation de l’impression…</body></html>'); }catch(e){}
+  busy=true; sync(); var t0=Date.now();
+  try{
+    status('Préparation… 0 / '+list.length);
+    var data=await collect(kind,list); if(!data.items.length){ try{ w.close(); }catch(e){} notif('Aucun bulletin à imprimer pour cette sélection','error'); return; }
+    var M=await measure(data),lay=evalK(M,k);
+    var cards=[]; data.items.forEach(function(it){ var t=D.createElement('div'); t.innerHTML=shareImgs(it.html).replace(/ data-pgh="1"/g,'');
+      var cs=t.querySelectorAll('.bulletin'); if(cs.length) Array.prototype.forEach.call(cs,function(c){ cards.push(c.outerHTML); }); else cards.push(t.innerHTML); });
+    var PW=(lay.o==='l'?297:210)-2*lay.m,PH=(lay.o==='l'?210:297)-2*lay.m-1,pages='';
+    for(var i=0;i<cards.length;i+=k){ pages+='<div class="pgup-pg">'+cards.slice(i,i+k).map(function(h){ return '<div class="pgup-cell"><div class="pgup-in">'+h+'</div></div>'; }).join('')+'</div>'; }
+    var css='@page{size:A4 '+(lay.o==='l'?'landscape':'portrait')+';margin:'+lay.m+'mm}html,body{margin:0!important;padding:0!important;background:#fff!important}'+
+      '.pgup-pg{width:'+PW+'mm;height:'+PH+'mm;display:grid;grid-template-columns:repeat('+lay.c+',1fr);grid-template-rows:repeat('+lay.r+',1fr);gap:'+lay.g+'mm;page-break-after:always;break-after:page;overflow:hidden}'+
+      '.pgup-pg:last-child{page-break-after:auto;break-after:auto}.pgup-cell{position:relative;overflow:hidden;border:.2mm dashed #cbd5e1;box-sizing:border-box}'+
+      '.pgup-in{position:absolute;left:0;top:0;width:740px;transform-origin:0 0;box-sizing:border-box}.pgup-in .bulletin{margin:0!important;page-break-after:auto!important;break-after:auto!important}'+
+      '-webkit-print-color-adjust:exact;print-color-adjust:exact';
+    css=css.replace("'-webkit","'-webkit"); css=css.replace('-webkit-print-color-adjust:exact;print-color-adjust:exact','*{-webkit-print-color-adjust:exact;print-color-adjust:exact}');
+    var js='function fit(){var cs=[].slice.call(document.querySelectorAll(".pgup-cell")),hm=1;cs.forEach(function(c){hm=Math.max(hm,c.firstChild.scrollHeight);});if(!cs.length)return;var cw=cs[0].clientWidth,ch=cs[0].clientHeight,s=Math.min(1,cw/740,ch/hm),z=window.CSS&&CSS.supports&&CSS.supports("zoom","1");cs.forEach(function(c){var n=c.firstChild,l=Math.max(0,(cw-740*s)/2);if(z){n.style.zoom=s;n.style.left=(l/s)+"px";}else{n.style.transform="scale("+s+")";n.style.left=l+"px";}});}'+
+      'window.onload=function(){setTimeout(function(){fit();setTimeout(function(){window.focus();window.print();},300);},250);};';
+    w.document.open(); w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><meta id="pgh-js" name="pgbp-nup" content="1"><title>'+(kind==='dfa'?'Bulletins DFA':'Bulletins')+' — '+k+' par page</title><style>'+data.css+'\n'+css+'</style></head><body>'+pages+'<script>'+js+'<\/script></body></html>'); w.document.close();
+    status(cards.length+' bulletin'+(cards.length>1?'s':'')+' · '+Math.ceil(cards.length/k)+' page'+(cards.length>k?'s':'')+' · '+k+' par page · A4 '+(lay.o==='l'?'paysage':'portrait')+' · marges '+lay.m+' mm · échelle '+Math.round(lay.s*100)+' % · '+((Date.now()-t0)/1000).toFixed(1)+' s');
+  }catch(e){ console.error(e); try{ w.close(); }catch(x){} notif('⚠️ Impression impossible : '+(e&&e.message||e),'error'); status(''); }
+  finally{ busy=false; sync(); }
+}
+
+/* ── exécution ── */
+async function run(kind){
+  if(busy) return; var list=ids(); if(!list.length){ notif('Sélectionnez au moins un élève ayant des notes','error'); return; }
+  var mode=($('pgbp-mode')||{}).value||'one',qual=($('pgbp-q')||{}).value||'rapide',t0=Date.now(); busy=true; sync();
+  try{
+    status('Préparation… 0 / '+list.length);
+    ST={collect:0,canvas:0,jpeg:0,pdf:0}; var data=await collect(kind,list); ST.collect=Date.now()-t0; if(!data.items.length){ notif('Aucun bulletin à convertir pour cette sélection','error'); return; }
+    var sv=upSel(),M=await measure(data),k=sv==='auto'?recommend(M).k:parseInt(sv,10),lay=evalK(M,k),res=await render(kind,data,mode,qual,k,lay),secs=(Date.now()-t0)/1000,cl='',day=new Date().toISOString().slice(0,10);
+    try{ var cs={}; data.items.forEach(function(x){ cs[eleveById(x.id).classe||'']=1; }); var ks=Object.keys(cs).filter(Boolean); cl=ks.length===1?ks[0]:(ks.length?'classes':''); }catch(e){}
+    var base=(kind==='dfa'?'DFA_':'Bulletins_')+(cl?safe(cl)+'_':'')+res.n+'eleves_'+(k>1?k+'parpage_':'')+day,label=(kind==='dfa'?'Bulletins DFA':'Bulletins')+(cl?' '+cl:''),files,blob,name;
+    if(mode==='one'){ blob=res.blob; name=base+'.pdf'; files=[new File([blob],name,{type:'application/pdf'})]; }
+    else{ files=res.files.map(function(f){ return new File([f.u8],f.name,{type:'application/pdf'}); }); blob=zip(res.files); name=base+'.zip'; }
+    status(res.n+' élève'+(res.n>1?'s':'')+' · '+res.pages+' page'+(res.pages>1?'s':'')+' converties'+(data.skip?' · '+data.skip+' ignoré(s) (sans note)':'')+' en '+secs.toFixed(1)+' s · '+mo(blob.size));
+    dialog(res,kind,label,files,blob,name,secs);
+  }catch(e){ console.error(e); notif('⚠️ Conversion impossible : '+(e&&e.message||e),'error'); status(''); }
+  finally{ busy=false; sync(); }
+}
+
+var n0=0,iv=setInterval(function(){ n0++; try{ if(build()) clearInterval(iv); }catch(e){} if(n0>200) clearInterval(iv); },600);
+setInterval(function(){ try{ build(); sync(); hook(); }catch(e){} },2000);
+W.PGBP={stats:function(){ return ST; },run:run,printUp:printUp,quick:quick,zip:zip,analyse:analyse,measure:measure,evalK:evalK,recommend:recommend,version:'1.2'};
 })();
 </script>
 
