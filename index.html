@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.16.59">
+<meta name="pgnep-build" content="2026.12.16.62">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -4820,7 +4820,7 @@ function buildNoteForm() {
     <div class="notes-group">
       <div class="notes-group-title">📝 ${titres[bloc]}</div>
       ${matieres.map(m => {
-        const val = existing ? (existing.notes[m.key]||'') : '';
+        const val = (existing && existing.notes[m.key]!==undefined && existing.notes[m.key]!==null) ? existing.notes[m.key] : '';
         return `<div class="note-row">
           <div class="note-label">${m.label}</div>
           <div class="note-bareme">sur ${m.max}</div>
@@ -29455,6 +29455,7 @@ function viewReleve(ec,n){
   h+='<div class="og-top">'+clsFilter(ec)+'</div>';
   h+='<div class="og-hint">'+COMPS[n]+' · barème '+mats.map(function(m){return m.l+' /'+m.max;}).join(' · ')+' = <b>'+totMax(n)+'</b> · moyenne = total ÷ '+String(divOf(n)).replace('.',',')+' · admis si moyenne ≥ 10/20. Cellule vide = pas de note ; tapez <b>ABS</b> (ou 501) pour absent à une épreuve. '+
     (cur?'<b>Ces notes sont celles du menu « Saisie des notes »</b> : toute note saisie ici ou là apparaît automatiquement dans les deux, ainsi que dans Résultats, Statistiques et Bulletins.':'Année archivée : lecture de l’archive.')+' '+els.length+' élève(s) CM2'+(cls?' dans cette classe':'')+'.</div>';
+  h+=(window.PGSN&&PGSN.cm2Html?PGSN.cm2Html(ec,S.annee,n,cls,locked):'');
   h+='<div class="og-actions">'+btn('xlsReleve','⬇️ Export Excel',{n:n},'btn-primary')+btn('xlsModele','📄 Modèle Excel',{n:n})+
     (locked?'':'<label class="btn btn-secondary og-b" style="cursor:pointer">📥 Importer Excel<input type="file" accept=".xlsx,.xls" data-c="impfile" data-n="'+n+'" style="display:none"></label>')+
     btn('prtReleve','🖨️ Imprimer / PDF',{n:n})+btn('wordReleve','📝 Word',{n:n})+'</div>';
@@ -41188,7 +41189,7 @@ W.PGBP={stats:function(){ return ST; },run:run,printUp:printUp,quick:quick,zip:z
  function ecId(u){ try{ return (typeof resolveEcoleId==='function')?resolveEcoleId(u.ecole_val):u.ecole_val; }catch(e){ return u&&u.ecole_val; } }
  function ecoleOf(id){ return db().ecoles.find(function(e){ return e.id===id; })||null; }
  function notif(m,t){ try{ if(typeof W.showNotif==='function') W.showNotif(m,t||'info'); }catch(e){} }
- function lab(ev){ try{ return (W.EVAL_LABELS&&EVAL_LABELS[ev])||ev; }catch(e){ return ev; } }
+ function lab(ev){ try{ return EVAL_LABELS[ev]||ev; }catch(e){ return ev; } }
  function now(){ return new Date().toISOString(); }
  function fr(d){ try{ return new Date(d).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(e){ return d||''; } }
  function gid(){ return 'cr'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
@@ -41287,6 +41288,206 @@ W.PGBP={stats:function(){ return ST; },run:run,printUp:printUp,quick:quick,zip:z
 })();
 </script>
 
+<script id="pgnep-suivi-saisie">
+/* PGSN v1.0 — Suivi des notes non saisies (menu « Saisie des notes » et « Gestion CM2 »).
+   Module additif : ne modifie ni les notes, ni les calculs. Une note manquante (vide) n'est JAMAIS confondue avec 0 ;
+   ABS / 501 compte comme saisi. La clôture (absents / abandons) est conservée dans l'école : ecole.saisie_cloture[]. */
+(function(){
+ if(window.PGSN) return; var W=window,D=document,$=function(i){return D.getElementById(i);};
+ var CMEV={c1:'composition1',c2:'composition2',eb1:'examen_blanc1',eb2:'examen_blanc2'};
+ var MOTIFS=[['','Non précisé'],['absent','Absent(e)'],['abandon','Abandon'],['autre','Autre cas']];
+ function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+ function db(){ return W.DB||{users:[],ecoles:[],eleves:[],notes:[]}; }
+ function me(){ try{ return (typeof getCurrentUserData==='function'&&getCurrentUserData())||(typeof currentUser!=='undefined'?currentUser:null); }catch(e){ return null; } }
+ function canClose(){ var u=me(); return !!u&&(u.role==='admin'||u.login==='diomande'||u.role==='directeur'||u.role==='instituteur'||u.role==='benevole'); }
+ function ecoleOf(id){ return db().ecoles.find(function(e){ return e.id===id; })||null; }
+ function notif(m,t){ try{ if(typeof W.showNotif==='function') W.showNotif(m,t||'info'); }catch(e){} }
+ function lab(ev){ try{ return EVAL_LABELS[ev]||ev; }catch(e){ return ev; } }
+ function ANN(){ try{ return (W.__PGRM&&__PGRM.anneeCourante)?__PGRM.anneeCourante():''; }catch(e){ return ''; } }
+ function filled(v){ return v!==undefined&&v!==null&&v!==''; }
+ function now(){ return new Date().toISOString(); }
+ function fr(d){ try{ return new Date(d).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(e){ return d||''; } }
+ function gid(){ return 'sc'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+ function persist(ec){ try{ if(typeof W.save==='function') W.save('ecoles'); }catch(e){} try{ if(W._firebaseReady&&W._fb) W._fb.set('ecoles',ec.id,ec).catch(function(){}); }catch(e){} }
+ function cle(classe,ev,an){ return 's|'+classe+'|'+ev+'|'+(an||''); }
+ function actif(ec,k){ return ((ec&&ec.saisie_cloture)||[]).find(function(c){ return c.cle===k&&c.statut==='cloturee'; })||null; }
+ function nomE(e){ return ((e.nom||'')+' '+(e.prenoms||'')).trim(); }
+ var css=D.createElement('style'); css.id='pgsn-style'; css.textContent='.pgsn-box{margin:12px 0;border:1px solid #FED7AA;background:#FFFBF5;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.45}.pgsn-box.ok{border-color:#A7F3D0;background:#F0FDF4}.pgsn-box.cl{border-color:#CBD5E1;background:#F8FAFC}.pgsn-h{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700;margin-bottom:4px}.pgsn-bar{height:6px;background:#E5E7EB;border-radius:4px;overflow:hidden;margin:4px 0 8px}.pgsn-bar i{display:block;height:100%;background:#16A34A}.pgsn-list{max-height:230px;overflow:auto;border-top:1px dashed #E5E7EB;padding-top:4px;margin-top:4px}.pgsn-it{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:5px 4px;border-bottom:1px solid #F3F4F6;cursor:pointer}.pgsn-it:hover{background:#FFF1E0}.pgsn-tag{font-size:11px;padding:1px 7px;border-radius:10px;background:#FEE2E2;color:#B91C1C}.pgsn-tag.p{background:#FEF3C7;color:#92400E}.pgsn-tag.m{background:#E5E7EB;color:#374151}.pgsn-act{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.pgsn-cur{background:#FFF7ED;border:1px solid #FED7AA;color:#C2410C;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12.5px}select option[data-pgsn=m]{color:#B45309;font-weight:600}#pgsn-ov select{padding:5px;font-size:12px}';
+ D.head.appendChild(css);
+
+ /* ── calculs ── */
+ function recMap(ev){ var m=new Map(); db().notes.forEach(function(n){ if(n&&n.eval_type===ev) m.set(n.eleve_id,n); }); return m; }
+ function stSaisie(roster,classe,ev){
+  var mats; try{ mats=MATIERES[getBloc(classe,ev)]||[]; }catch(e){ mats=[]; } if(!mats.length) return null;
+  var rm=recMap(ev),miss=[],ok=0;
+  roster.forEach(function(e){ var r=rm.get(e.id),notes=(r&&r.notes)||{},manq=mats.filter(function(m){ return !filled(notes[m.key]); });
+   if(!manq.length){ ok++; return; } miss.push({e:e,kind:manq.length===mats.length?'none':'partial',manq:manq.map(function(m){ return m.label; })}); });
+  return {total:roster.length,ok:ok,miss:miss}; }
+ function stCm2(ec,an,n,cls){
+  var R=W.__PGRM; if(!R||!CMEV[n]) return null; var mats=R.matOf(n),els=R.cm2Eleves(ec,an,cls).filter(function(e){ return !e._sorti; }),miss=[],ok=0;
+  els.forEach(function(e){ var r=R.rowOf(ec,an,n,e),manq=mats.filter(function(m){ return !filled(r[m.k]); });
+   if(!manq.length){ ok++; return; } miss.push({e:e,kind:manq.length===mats.length?'none':'partial',manq:manq.map(function(m){ return m.l; }),keys:manq.map(function(m){ return m.k; })}); });
+  return {total:els.length,ok:ok,miss:miss}; }
+
+ /* ── affichage commun ── */
+ function tagOf(x,cl){ var h=''; var mo=cl&&cl.motifs&&cl.motifs[x.e.id];
+  h+=x.kind==='none'?'<span class="pgsn-tag">Aucune note</span>':'<span class="pgsn-tag p">Incomplet : '+esc(x.manq.join(', '))+'</span>';
+  if(cl) h+='<span class="pgsn-tag m">'+esc((MOTIFS.filter(function(m){ return m[0]===((mo&&mo.m)||''); })[0]||MOTIFS[0])[1])+'</span>';
+  return h; }
+ function boxHtml(o){
+  var st=o.st,cl=o.cl,nm=st.miss.length,pc=st.total?Math.round(100*st.ok/st.total):0,h='<div class="pgsn-box '+(nm===0?'ok':(cl?'cl':''))+'"><div class="pgsn-h"><span>📋 Suivi des notes — '+esc(o.title)+'</span><span>'+st.ok+' / '+st.total+'</span></div><div class="pgsn-bar"><i style="width:'+pc+'%"></i></div>';
+  if(nm===0){ h+='<div>✅ Toutes les notes sont saisies ('+st.total+' élève(s)).</div>'; }
+  else{
+   h+='<div>'+(cl?'🔒 <b>Saisie clôturée</b> le '+esc(fr(cl.date))+' par '+esc(cl.par_nom||cl.par)+' : <b>'+nm+'</b> élève(s) restent non noté(s) (liste conservée).':'⚠️ <b>'+nm+' élève(s) sans note complète</b> — à saisir :')+'</div><div class="pgsn-list">';
+   st.miss.forEach(function(x){ h+='<div class="pgsn-it" '+o.attr+'="'+esc(x.e.id)+'" title="Cliquer pour saisir"><span>'+(cl?'🔒':'⚠️')+'</span><b>'+esc(nomE(x.e))+'</b>'+tagOf(x,cl)+'</div>'; });
+   h+='</div><div class="pgsn-act"><button type="button" class="btn btn-primary btn-sm" data-pgsn-a="next" data-pgsn-k="'+o.k+'">▶ Suivant non noté</button>'+
+    (o.canC&&!cl?'<button type="button" class="btn btn-secondary btn-sm" data-pgsn-a="close" data-pgsn-k="'+o.k+'">🏁 Terminer la saisie</button>':'')+
+    (o.canC&&cl?'<button type="button" class="btn btn-secondary btn-sm" data-pgsn-a="reopen" data-pgsn-k="'+o.k+'">↩ Rouvrir la saisie</button>':'')+'</div>'; }
+  return h+'</div>'; }
+
+ /* ── clôture ── */
+ function closeSaisie(o,motifs){
+  var ec=o.ecole,u=me(); if(!ec||!u) return; var k=cle(o.classe,o.ev,o.an);
+  if(!Array.isArray(ec.saisie_cloture)) ec.saisie_cloture=[];
+  ec.saisie_cloture.forEach(function(c){ if(c.cle===k&&c.statut==='cloturee') c.statut='remplacee'; });
+  ec.saisie_cloture.push({id:gid(),cle:k,ecole_id:ec.id,classe:o.classe,eval_type:o.ev,annee:o.an,statut:'cloturee',date:now(),par:u.login,par_nom:u.nom||u.login,nb:o.items.length,motifs:motifs});
+  if(ec.saisie_cloture.length>300) ec.saisie_cloture=ec.saisie_cloture.slice(-300);
+  persist(ec);
+  try{ if(u.role==='instituteur'||u.role==='benevole'){ var d=db().users.filter(function(x){ var id; try{ id=(typeof resolveEcoleId==='function')?resolveEcoleId(x.structure_val):x.structure_val; }catch(e){ id=x.structure_val; } return x.role==='directeur'&&x.actif!==false&&id===ec.id; }).map(function(x){ return x.login; });
+    if(d.length&&W.PGMSG&&PGMSG.notifier) PGMSG.notifier({dest:d,objet:'Saisie clôturée avec notes manquantes — '+o.classe+' · '+lab(o.ev),corps:(u.nom||u.login)+' a clôturé la saisie ('+o.classe+', '+lab(o.ev)+') avec '+o.items.length+' élève(s) non noté(s) : '+o.items.map(function(x){ var m=motifs[x.e.id]; return nomE(x.e)+(m&&m.m?' ('+(MOTIFS.filter(function(y){ return y[0]===m.m; })[0]||['','']) [1]+')':''); }).join(', ')+'.',cle:'sc:'+ec.id+':'+k,ref:{page:'saisie'},de_nom:'Suivi des notes'}); } }catch(e){}
+  notif('🔒 Saisie clôturée — '+o.items.length+' élève(s) restent non notés (liste conservée).','info'); }
+ function reopen(o){ var ec=o.ecole,u=me(),k=cle(o.classe,o.ev,o.an),c=actif(ec,k); if(!c) return; c.statut='rouverte'; c.rouvert={date:now(),par:u?u.login:''}; persist(ec); notif('↩ Saisie rouverte : vous pouvez continuer.','success'); }
+
+ /* ── question OUI / NON ── */
+ var lastNo={};
+ function dialog(o){
+  if($('pgsn-ov')) return; var ov=D.createElement('div'); ov.id='pgsn-ov'; ov.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:100001;display:flex;align-items:center;justify-content:center;padding:14px';
+  var cc=canClose()&&o.canC!==false,rows=o.items.map(function(x){ return '<div style="display:flex;gap:6px;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px solid #F3F4F6"><span><b>'+esc(nomE(x.e))+'</b> <span class="pgsn-tag'+(x.kind==='none'?'':' p')+'">'+(x.kind==='none'?'Aucune note':'Incomplet : '+esc(x.manq.join(', ')))+'</span></span>'+
+    (cc?'<select data-id="'+esc(x.e.id)+'">'+MOTIFS.map(function(m){ return '<option value="'+m[0]+'">'+m[1]+'</option>'; }).join('')+'</select>':'')+'</div>'; }).join('');
+  ov.innerHTML='<div style="background:#fff;border-radius:14px;max-width:520px;width:100%;max-height:90vh;display:flex;flex-direction:column;padding:18px;font-size:13.5px"><h3 style="margin:0 0 6px">⚠️ '+o.items.length+' élève(s) sans note</h3><p style="margin:4px 0 8px">'+esc(o.intro)+'</p><div style="overflow:auto;flex:1;margin-bottom:8px">'+rows+'</div>'+
+   (cc?'<p style="margin:4px 0 10px"><b>Voulez-vous terminer la saisie en laissant ces élèves non notés ?</b><br><small>Indiquez, si vous le souhaitez, s’il s’agit d’absents ou d’abandons. Cette liste restera affichée à chaque réouverture tant que les notes manquent.</small></p>':'')+
+   '<div style="display:flex;gap:8px;justify-content:flex-end">'+(cc?'<button id="pgsn-no" class="btn btn-secondary" style="padding:8px 14px">Non, continuer la saisie</button><button id="pgsn-yes" class="btn btn-primary" style="padding:8px 14px">Oui, terminer la saisie</button>':'<button id="pgsn-no" class="btn btn-secondary" style="padding:8px 14px">Fermer</button>')+'</div></div>';
+  D.body.appendChild(ov);
+  $('pgsn-no').onclick=function(){ ov.remove(); lastNo[o.key]=Date.now(); if(o.onNo) o.onNo(); };
+  if(cc) $('pgsn-yes').onclick=function(){ var mo={}; ov.querySelectorAll('select[data-id]').forEach(function(s){ var x=o.items.filter(function(i){ return i.e.id===s.getAttribute('data-id'); })[0]; mo[s.getAttribute('data-id')]={m:s.value,nom:x?nomE(x.e):''}; }); ov.remove(); o.onYes(mo); }; }
+
+ /* ══ page « Saisie des notes » ══ */
+ function ctxSaisie(){
+  var se=$('sel-eleve'),sv=$('sel-eval'); if(!se) return null; var eid=se.value,ev=sv?sv.value:'',scope; try{ scope=getScopeEleves(); }catch(e){ return null; } var el=null;
+  if(eid) el=db().eleves.find(function(e){ return e.id===eid; })||null;
+  if(!el){ var ks={},n=0; scope.forEach(function(e){ var k=e.ecole_id+'|'+e.classe; if(!ks[k]){ ks[k]=1; n++; } }); if(n===1) el=scope[0]; }
+  if(!el) return null;
+  var roster=scope.filter(function(e){ return e.ecole_id===el.ecole_id&&e.classe===el.classe; });
+  var idx={}; Array.prototype.forEach.call(se.options,function(o,i){ idx[o.value]=i; }); roster.sort(function(a,b){ return (idx[a.id]==null?1e9:idx[a.id])-(idx[b.id]==null?1e9:idx[b.id]); });
+  return {el:el,ecole:ecoleOf(el.ecole_id),classe:el.classe,ev:ev,roster:roster}; }
+ function panel(){ var p=$('pgsn-panel'); if(p) return p; var a=$('existing-note-info'); if(!a||!a.parentNode) return null; p=D.createElement('div'); p.id='pgsn-panel'; a.parentNode.insertBefore(p,a.nextSibling); return p; }
+ var lastHtml='';
+ function evalsDispo(){ var s=$('sel-eval'),l=[]; if(!s) return l; Array.prototype.forEach.call(s.options,function(o){ if(o.value&&!o.disabled&&o.style.display!=='none') l.push(o.value); }); return l; }
+ function renderSaisie(){
+  qSel(); if(QV) applyVis(); var p=panel(); if(!p) return; var c=ctxSaisie(),h='';
+  if(!c){ if(lastHtml!==''){ p.innerHTML=''; lastHtml=''; } return; }
+  if(!c.ev){
+   var rows=[]; evalsDispo().forEach(function(ev){ var st=stSaisie(c.roster,c.classe,ev); if(!st) return; var cl=actif(c.ecole,cle(c.classe,ev,ANN())); if(st.ok===0&&!cl&&st.miss.every(function(x){ return x.kind==='none'; })) return;
+    rows.push('<div class="pgsn-it" data-pgsn-ev="'+esc(ev)+'"><b>'+esc(lab(ev))+'</b><span>'+st.ok+' / '+st.total+'</span>'+(st.miss.length?'<span class="pgsn-tag'+(cl?' m':'')+'">'+(cl?'🔒 clôturée · ':'')+st.miss.length+' à saisir</span>':'<span class="pgsn-tag" style="background:#DCFCE7;color:#166534">✔ complète</span>')+'</div>'); });
+   h=rows.length?'<div class="pgsn-box"><div class="pgsn-h"><span>📋 Suivi des notes — '+esc(c.classe)+' · évaluations en cours</span></div><div>Cliquez sur une évaluation pour voir les élèves non notés.</div><div class="pgsn-list">'+rows.join('')+'</div></div>':'';
+  }else{
+   var st=stSaisie(c.roster,c.classe,c.ev); if(st){ var cl=actif(c.ecole,cle(c.classe,c.ev,ANN())); h=boxHtml({st:st,cl:cl,title:c.classe+' · '+lab(c.ev),attr:'data-pgsn-eid',k:'s',canC:canClose()&&!!c.ecole});
+    mark(c,st); } }
+  if(h!==lastHtml){ p.innerHTML=h; lastHtml=h; } }
+ function mark(c,st){ var se=$('sel-eleve'); if(!se) return; var ms=new Set(st?st.miss.map(function(x){ return x.e.id; }):[]);
+  Array.prototype.forEach.call(se.options,function(o){ if(!o.value) return; var t=o.textContent,m=ms.has(o.value),has=t.indexOf('⚠ ')===0; if(m&&!has){ o.textContent='⚠ '+t; o.setAttribute('data-pgsn','m'); } else if(!m&&has){ o.textContent=t.slice(2); o.removeAttribute('data-pgsn'); } }); applyFlt(c,st); }
+ function unmarkAll(){ var se=$('sel-eleve'); if(!se) return; resetFlt(); Array.prototype.forEach.call(se.options,function(o){ if(o.textContent.indexOf('⚠ ')===0){ o.textContent=o.textContent.slice(2); o.removeAttribute('data-pgsn'); } }); }
+ /* filtre de statut sur la liste déroulante des élèves */
+ var FLT='all';
+ function fltSel(){ var f=$('pgsn-flt'),se=$('sel-eleve'); if(f||!se||!se.parentNode) return f; f=D.createElement('select'); f.id='pgsn-flt'; f.className='filter-select'; f.style.cssText='width:100%;padding:8px;font-size:12.5px;margin-bottom:6px;display:none'; f.setAttribute('aria-label','Filtrer les élèves par statut de saisie'); se.parentNode.insertBefore(f,se); f.addEventListener('change',function(){ FLT=f.value; var c=ctxSaisie(); if(c&&c.ev){ var st=stSaisie(c.roster,c.classe,c.ev); applyFlt(c,st); } }); return f; }
+ function resetFlt(){ var f=$('pgsn-flt'); if(f) f.style.display='none'; CAT=null; applyVis(); }
+
+ var CAT=null,QV='';
+ function nrm(t){ try{ return String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase(); }catch(e){ return String(t||'').toLowerCase(); } }
+ function qSel(){ var q=$('pgsn-q'),se=$('sel-eleve'); if(q||!se||!se.parentNode) return q; var wr=D.createElement('div'); wr.style.cssText='position:relative;margin-bottom:6px'; q=D.createElement('input'); q.id='pgsn-q'; q.type='search'; q.className='filter-select'; q.autocomplete='off'; q.placeholder='🔍 Rechercher un élève (nom, prénom, matricule)…'; q.style.cssText='width:100%;padding:8px 10px;font-size:12.5px;box-sizing:border-box'; q.setAttribute('aria-label','Rechercher un élève dans la liste'); var info=D.createElement('div'); info.id='pgsn-qinfo'; info.style.cssText='font-size:11.5px;color:#6B7280;margin-top:3px;display:none'; wr.appendChild(q); wr.appendChild(info); se.parentNode.insertBefore(wr,se);
+  q.addEventListener('input',function(){ QV=q.value; applyVis(); });
+  q.addEventListener('keydown',function(ev){ if(ev.key==='Enter'){ ev.preventDefault(); var s=$('sel-eleve'),f=null; if(!s) return; Array.prototype.forEach.call(s.options,function(o){ if(!f&&o.value&&!o.hidden&&!o.disabled) f=o; }); if(f){ s.value=f.value; try{ onEleveSelect(); }catch(e){} } } });
+  return q; }
+ function applyVis(){ var se=$('sel-eleve'); if(!se) return; qSel(); var toks=nrm(QV).split(/\s+/).filter(Boolean),idx=null,n=0,tot=0;
+  if(toks.length){ idx={}; try{ (db().eleves||[]).forEach(function(e){ idx[e.id]=nrm((e.nom||'')+' '+(e.prenoms||e.prenom||'')+' '+(e.matricule||'')); }); }catch(e){} }
+  Array.prototype.forEach.call(se.options,function(o){ if(!o.value) return; tot++; var show=true;
+   if(CAT&&FLT!=='all'){ if(!CAT.inRos[o.value]) show=false; else { var k=CAT.cat[o.value]||'ok'; show=(FLT==='miss')?(k!=='ok'):(k===FLT); } }
+   if(show&&toks.length){ var hay=(idx[o.value]||'')+' '+nrm(o.textContent); show=toks.every(function(t){ return hay.indexOf(t)>=0; }); }
+   if(o.value===se.value) show=true;
+   if(show){ n++; if(o.hidden){ o.hidden=false; o.disabled=false; } } else if(!o.hidden){ o.hidden=true; o.disabled=true; } });
+  var inf=$('pgsn-qinfo'); if(inf){ if(toks.length){ inf.style.display=''; inf.textContent=n+' élève(s) trouvé(s) sur '+tot; } else inf.style.display='none'; } }
+ function applyFlt(c,st){ var f=fltSel(),se=$('sel-eleve'); if(!f||!se||!st) return; var cl=actif(c.ecole,cle(c.classe,c.ev,ANN())),cat={};
+  st.miss.forEach(function(x){ cat[x.e.id]=cl?'closed':x.kind; });
+  var cnt={all:0,miss:0,none:0,partial:0,closed:0,ok:0}; c.roster.forEach(function(e){ var k=cat[e.id]||'ok'; cnt.all++; cnt[k]++; if(k!=='ok') cnt.miss++; });
+  var lab2=[['all','Tous les élèves ('+cnt.all+')'],['miss','⚠ Non notés ('+cnt.miss+')'],['none','Aucune note ('+cnt.none+')'],['partial','Incomplets ('+cnt.partial+')'],['closed','Clôturés : absent / abandon ('+cnt.closed+')'],['ok','Notes saisies ('+cnt.ok+')']];
+  var sig=lab2.map(function(x){ return x[1]; }).join('|'); if(f.getAttribute('data-sig')!==sig){ f.innerHTML=lab2.map(function(x){ return '<option value="'+x[0]+'">'+esc(x[1])+'</option>'; }).join(''); f.setAttribute('data-sig',sig); }
+  f.value=FLT; if(f.value!==FLT){ FLT='all'; f.value='all'; } f.style.display='';
+  var inRos={}; c.roster.forEach(function(e){ inRos[e.id]=1; }); CAT={cat:cat,inRos:inRos}; applyVis(); }
+ function goEleve(id){ var se=$('sel-eleve'); if(!se) return; se.value=id; try{ onEleveSelect(); }catch(e){} try{ se.scrollIntoView({block:'nearest'}); }catch(e){} }
+ function askSaisie(c,st,manual){
+  var k=cle(c.classe,c.ev,ANN()); if(!manual&&lastNo[k]&&Date.now()-lastNo[k]<60000) return;
+  dialog({key:k,items:st.miss,canC:!!c.ecole,intro:manual?'Voici les élèves dont les notes ne sont pas (ou pas entièrement) saisies pour '+lab(c.ev)+' ('+c.classe+').':'Vous venez de saisir la dernière note de la liste. Il reste des élèves sans note pour '+lab(c.ev)+' ('+c.classe+') :',
+   onYes:function(mo){ closeSaisie({ecole:c.ecole,classe:c.classe,ev:c.ev,an:ANN(),items:st.miss},mo); lastHtml=''; renderSaisie(); },
+   onNo:function(){ if(st.miss[0]) goEleve(st.miss[0].e.id); lastHtml=''; renderSaisie(); }}); }
+ function afterSave(eid,ev,t0){
+  try{ var c=ctxSaisie(); if(!c||c.ev!==ev) { lastHtml=''; renderSaisie(); return; } var st=stSaisie(c.roster,c.classe,ev); if(!st) return;
+   var r=db().notes.find(function(n){ return n.eleve_id===eid&&n.eval_type===ev; }),saved=!!r&&new Date(r.horodatage).getTime()>=t0-1500&&!st.miss.some(function(x){ return x.e.id===eid; });
+   lastHtml=''; renderSaisie(); if(!saved) return;
+   if(st.miss.length===0){ notif('🎉 Toutes les notes de '+c.classe+' ('+lab(ev)+') sont saisies.','success'); return; }
+   var last=c.roster.length?c.roster[c.roster.length-1].id:null; var cl=actif(c.ecole,cle(c.classe,ev,ANN()));
+   if(eid===last&&!cl) askSaisie(c,st,false);
+   else notif('📋 '+st.miss.length+' élève(s) restent à noter ('+lab(ev)+').','info'); }catch(e){ console.warn('[PGSN]',e); } }
+
+ /* ══ grille « Gestion CM2 » ══ */
+ function cm2Inner(ec,an,n,cls,locked){
+  var st=stCm2(ec,an,n,cls); if(!st) return ''; var cl=actif(ec,cle('CM2',CMEV[n],an));
+  return boxHtml({st:st,cl:cl,title:'CM2 · '+(W.__PGRM.COMPS?__PGRM.COMPS[n]:n),attr:'data-pgsn-cid',k:'c',canC:canClose()&&!locked}); }
+ function cm2Html(ec,an,n,cls,locked){
+  try{ var R=W.__PGRM; if(!ec||!R||!CMEV[n]||(R.anneeCourante&&R.anneeCourante()!==an)) return '';
+   return '<div id="pgsn-cm2" data-ec="'+esc(ec.id)+'" data-an="'+esc(an)+'" data-n="'+esc(n)+'" data-cls="'+esc(cls||'')+'" data-lock="'+(locked?1:0)+'">'+cm2Inner(ec,an,n,cls,locked)+'</div>'; }catch(e){ return ''; } }
+ function cm2Ctx(){ var b=$('pgsn-cm2'); if(!b) return null; var ec=ecoleOf(b.getAttribute('data-ec')); if(!ec) return null; return {box:b,ec:ec,an:b.getAttribute('data-an'),n:b.getAttribute('data-n'),cls:b.getAttribute('data-cls')||'',locked:b.getAttribute('data-lock')==='1'}; }
+ function cm2Refresh(){ var c=cm2Ctx(); if(!c||!c.box.offsetParent) return; var h=cm2Inner(c.ec,c.an,c.n,c.cls,c.locked); if(c.box.__h!==h){ c.box.innerHTML=h; c.box.__h=h; } }
+ function cm2Focus(x,c){ try{ var tr=D.querySelector('#cm2-root tr[data-row="'+(window.CSS&&CSS.escape?CSS.escape(x.e.id):x.e.id)+'"]'); if(!tr) return; var inp=tr.querySelector('input.cm-n[data-k="'+(x.keys&&x.keys[0]||'')+'"]')||tr.querySelector('input.cm-n:not([disabled])'); if(inp){ inp.scrollIntoView({block:'center'}); inp.focus(); } }catch(e){} }
+ function askCm2(c,st,manual){
+  var ev=CMEV[c.n],k=cle('CM2',ev,c.an); if(!manual&&lastNo[k]&&Date.now()-lastNo[k]<60000) return;
+  dialog({key:k,items:st.miss,canC:!c.locked,intro:manual?'Voici les élèves dont les notes ne sont pas (ou pas entièrement) saisies pour '+(__PGRM.COMPS?__PGRM.COMPS[c.n]:c.n)+'.':'Vous venez de saisir la dernière note de la liste. Il reste des élèves sans note pour '+(__PGRM.COMPS?__PGRM.COMPS[c.n]:c.n)+' :',
+   onYes:function(mo){ closeSaisie({ecole:c.ec,classe:'CM2',ev:ev,an:c.an,items:st.miss},mo); cm2Refresh(); },
+   onNo:function(){ if(st.miss[0]) cm2Focus(st.miss[0],c); cm2Refresh(); }}); }
+
+ /* ── événements ── */
+ var tmr=null;
+ D.addEventListener('input',function(e){ var t=e.target; if(t&&t.classList&&t.classList.contains('cm-n')){ clearTimeout(tmr); tmr=setTimeout(cm2Refresh,350); } },true);
+ D.addEventListener('change',function(e){ var t=e.target; if(!t||!t.classList||!t.classList.contains('cm-n')) return; clearTimeout(tmr); tmr=setTimeout(function(){
+   cm2Refresh(); try{ var c=cm2Ctx(); if(!c||c.locked) return; var tb=t.closest('table'),rows=tb?tb.querySelectorAll('tbody tr[data-row]'):[]; if(!rows.length) return; var ins=rows[rows.length-1].querySelectorAll('input.cm-n'),last=ins[ins.length-1];
+    var st=stCm2(c.ec,c.an,c.n,c.cls); if(!st) return; if(t===last&&t.value.trim()!==''){ if(st.miss.length===0) notif('🎉 Toutes les notes de la grille sont saisies.','success'); else if(!actif(c.ec,cle('CM2',CMEV[c.n],c.an))) askCm2(c,st,false); } }catch(er){ console.warn('[PGSN]',er); } },450); },true);
+ D.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('[data-pgsn-a],[data-pgsn-eid],[data-pgsn-ev],[data-pgsn-cid]'); if(!b) return;
+  try{
+   if(b.hasAttribute('data-pgsn-eid')){ goEleve(b.getAttribute('data-pgsn-eid')); return; }
+   if(b.hasAttribute('data-pgsn-ev')){ var s=$('sel-eval'); if(s){ s.value=b.getAttribute('data-pgsn-ev'); try{ buildNoteForm(); }catch(x){} lastHtml=''; renderSaisie(); } return; }
+   if(b.hasAttribute('data-pgsn-cid')){ var c0=cm2Ctx(); if(!c0) return; var st0=stCm2(c0.ec,c0.an,c0.n,c0.cls),x0=st0&&st0.miss.filter(function(m){ return m.e.id===b.getAttribute('data-pgsn-cid'); })[0]; if(x0) cm2Focus(x0,c0); return; }
+   var a=b.getAttribute('data-pgsn-a'),k=b.getAttribute('data-pgsn-k');
+   if(k==='s'){ var c=ctxSaisie(); if(!c||!c.ev) return; var st=stSaisie(c.roster,c.classe,c.ev); if(!st) return;
+    if(a==='next'&&st.miss[0]) goEleve(st.miss[0].e.id); else if(a==='close') askSaisie(c,st,true); else if(a==='reopen'){ reopen({ecole:c.ecole,classe:c.classe,ev:c.ev,an:ANN()}); lastHtml=''; renderSaisie(); } }
+   else if(k==='c'){ var cc=cm2Ctx(); if(!cc) return; var sc=stCm2(cc.ec,cc.an,cc.n,cc.cls); if(!sc) return;
+    if(a==='next'&&sc.miss[0]) cm2Focus(sc.miss[0],cc); else if(a==='close') askCm2(cc,sc,true); else if(a==='reopen'){ reopen({ecole:cc.ec,classe:'CM2',ev:CMEV[cc.n],an:cc.an}); cm2Refresh(); } }
+  }catch(er){ console.warn('[PGSN]',er); } },false);
+
+ /* ── branchement sur la saisie existante (sans la remplacer) ── */
+ function wrap(){
+  var ok=true;
+  if(typeof W.saveNote==='function'&&!W.saveNote.__pgsn){ var o=W.saveNote; W.saveNote=function(){ var eid=($('sel-eleve')||{}).value,ev=($('sel-eval')||{}).value,t0=Date.now(); var r=o.apply(this,arguments); setTimeout(function(){ afterSave(eid,ev,t0); },80); return r; }; W.saveNote.__pgsn=1; } else if(typeof W.saveNote!=='function') ok=false;
+  if(typeof W.buildNoteForm==='function'&&!W.buildNoteForm.__pgsn){ var ob=W.buildNoteForm; W.buildNoteForm=function(){ var r=ob.apply(this,arguments);
+    try{ var eid=($('sel-eleve')||{}).value,ev=($('sel-eval')||{}).value; if(!ev) unmarkAll(); lastHtml=''; renderSaisie();
+     if(eid&&ev){ var c=ctxSaisie(),st=c&&stSaisie(c.roster,c.classe,ev),x=st&&st.miss.filter(function(m){ return m.e.id===eid; })[0],fc=$('note-form-card'); if(x&&fc&&fc.querySelector('.notes-group')&&!fc.querySelector('.pgsn-cur')){ var d=D.createElement('div'); d.className='pgsn-cur'; d.innerHTML='⚠️ <b>Note non saisie</b> pour cet élève dans cette évaluation'+(x.kind==='partial'?' (incomplet : '+esc(x.manq.join(', '))+')':'')+'.'; fc.insertBefore(d,fc.firstChild); } } }catch(e){ console.warn('[PGSN]',e); }
+    return r; }; W.buildNoteForm.__pgsn=1; } else if(typeof W.buildNoteForm!=='function') ok=false;
+  if(typeof W.populateSaisieEleves==='function'&&!W.populateSaisieEleves.__pgsn){ var op=W.populateSaisieEleves; W.populateSaisieEleves=function(){ var r=op.apply(this,arguments); lastHtml=''; setTimeout(renderSaisie,0); return r; }; W.populateSaisieEleves.__pgsn=1; } else if(typeof W.populateSaisieEleves!=='function') ok=false;
+  return ok; }
+ var tries=0,iv=setInterval(function(){ if(wrap()||++tries>40) clearInterval(iv); },500);
+ setInterval(function(){ try{ var p=$('page-saisie'); if(p&&p.classList.contains('active')) renderSaisie(); if($('pgsn-cm2')) cm2Refresh(); }catch(e){} },1500);
+ W.PGSN={cm2Html:cm2Html,refresh:function(){ lastHtml=''; renderSaisie(); cm2Refresh(); },state:{saisie:stSaisie,cm2:stCm2},actif:actif,build:'1.2'};
+})();
+</script>
 <script id="pgnep-synchro-perimetre">
 /* ═════════════════════════════════════════════════════════════════════════
    [pgnep-synchro-perimetre] — MESSAGES DE SYNCHRO DE MASSE RÉSERVÉS AU SUPER ADMINISTRATEUR (build 2026.12.11.25) — 100 % additif
