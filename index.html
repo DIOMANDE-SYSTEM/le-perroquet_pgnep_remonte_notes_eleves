@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.18.67">
+<meta name="pgnep-build" content="2026.12.19.74">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -22477,7 +22477,75 @@ function ready(){
 function fail(err,ctx){var e=new Error((err&&err.message)||String(err));e.code=(err&&(err.code||err.status))||'supabase';e.ctx=ctx;API.state.lastErr=String(e.code)+' '+e.message;return e;}
 
 /* ───── lecture / écriture ───── */
+/* [PÉRIMÈTRE] Synchro limitée au périmètre de l'utilisateur (élèves et notes) pour directeur / instituteur / bénévole / correspondant / CPPP-CPI-CPS.
+   Super admin, coordinateur, cabinet, lecteur : inchangé (lecture complète). En cas de doute (périmètre introuvable, résultat vide,
+   erreur de filtre, interrupteur localStorage pgnep_scope_off=1) : lecture complète comme avant. */
+var SCS={ids:null,el:null,on:false};
+function nS(s){return String(s==null?'':s).trim().toLowerCase();}
+function scopeSpec(){
+  try{
+    if(localStorage.getItem('pgnep_scope_off')==='1')return null;
+    var u=me(); if(!u||!u.login)return null;
+    var d=DBo(),rec=((d&&d.users)||[]).find(function(x){return x.login===u.login;})||u,r=String(rec.role||u.role||'').toLowerCase();
+    function res(v){try{if(typeof resolveEcoleId==='function')return resolveEcoleId(v);}catch(e){}return v;}
+    var ids=[];
+    if(r==='directeur'){ if(!rec.structure_val)return null; ids=[rec.structure_val,res(rec.structure_val)]; }
+    else if(r==='instituteur'||r==='benevole'){ var ev=rec.ecole_val; if(!ev)return null; ids=[ev,res(ev)]; }
+    else if(r==='correspondant'||r==='cppp'){ if(!rec.structure_val)return null; return {iepp:rec.structure_val,secteur:(r==='cppp'&&rec.sp_fonction==='CPS')?(rec.sp_secteur||'__aucun__'):''}; }
+    else return null;
+    ids=ids.filter(function(x,i,a){return x&&a.indexOf(x)===i;});
+    return ids.length?{ids:ids}:null;
+  }catch(e){return null;}
+}
+function pageAll(mk){
+  var out=[],from=0,PAGE=1000;
+  function next(){ return mk().range(from,from+PAGE-1).then(function(r){ if(r.error)throw fail(r.error,'scope'); (r.data||[]).forEach(function(x){out.push(Object.assign({},x.data,{id:x.id}));}); if((r.data||[]).length===PAGE){from+=PAGE;return next();} return out; }); }
+  return next();
+}
+function scopedEcoleIds(c,spec){
+  if(spec.ids)return Promise.resolve(spec.ids);
+  var loc=[],d=DBo();
+  try{ loc=((d&&d.ecoles)||[]).filter(function(e){return e.iepp&&nS(e.iepp)===nS(spec.iepp)&&(!spec.secteur||nS(e.secteur)===nS(spec.secteur));}); }catch(e){}
+  return pageAll(function(){return c.from('docs').select('id,data').eq('col','ecoles').eq('data->>iepp',spec.iepp).order('id',{ascending:true});}).then(function(l){
+    if(spec.secteur)l=l.filter(function(e){return nS(e.secteur)===nS(spec.secteur);});
+    var m={}; l.concat(loc).forEach(function(e){ if(e&&e.id)m[e.id]=1; if(e&&e.code)m[e.code]=1; });
+    return Object.keys(m);
+  });
+}
+function getAllScoped(col){
+  var spec=scopeSpec(); if(!spec){ SCS.on=false; SCS.ids=null; SCS.el=null; } if(!spec||(col!=='eleves'&&col!=='notes'))return Promise.resolve(null);
+  if(col==='eleves')SCS.el=null;
+  return ready().then(function(c){
+    return scopedEcoleIds(c,spec).then(function(ids){
+      if(!ids||!ids.length)return null;
+      var idl=ids.slice(0,400);
+      if(col==='eleves'){
+        return pageAll(function(){return c.from('docs').select('id,data').eq('col','eleves').in('data->>ecole_id',idl).order('id',{ascending:true});}).then(function(l){
+          if(!l.length)return null; SCS.ids=new Set(idl); SCS.el=new Set(l.map(function(x){return String(x.id);})); SCS.on=true; l.__scoped=true; return l; });
+      }
+      /* notes : celles des élèves du périmètre (par lots), plus celles qui portent l'école */
+      return (SCS.el?Promise.resolve(Array.from(SCS.el)):pageAll(function(){return c.from('docs').select('id,data').eq('col','eleves').in('data->>ecole_id',idl).order('id',{ascending:true});}).then(function(l){SCS.ids=new Set(idl);SCS.el=new Set(l.map(function(x){return String(x.id);}));return Array.from(SCS.el);})).then(function(el){
+        if(!el.length)return null;
+        var chunks=[],i,seen={},out=[]; for(i=0;i<el.length;i+=100)chunks.push(el.slice(i,i+100));
+        var jobs=chunks.map(function(ch){return function(){return pageAll(function(){return c.from('docs').select('id,data').eq('col','notes').in('data->>eleve_id',ch).order('id',{ascending:true});});};});
+        jobs.push(function(){return pageAll(function(){return c.from('docs').select('id,data').eq('col','notes').in('data->>ecole_id',idl).order('id',{ascending:true});});});
+        var k=0; function worker(){ if(k>=jobs.length)return Promise.resolve(); var j=jobs[k++]; return j().then(function(l){ l.forEach(function(x){ if(!seen[x.id]){seen[x.id]=1;out.push(x);} }); }).then(worker); }
+        return Promise.all([worker(),worker(),worker()]).then(function(){ out.__scoped=true; SCS.on=true; return out; });
+      });
+    });
+  });
+}
+function inScope(col,data){
+  if(!SCS.on||!data)return true;
+  if(col==='eleves')return !!SCS.ids&&SCS.ids.has(String(data.ecole_id));
+  if(col==='notes')return !!SCS.el&&(SCS.el.has(String(data.eleve_id))||(SCS.ids&&SCS.ids.has(String(data.ecole_id))));
+  return true;
+}
 function getAll(col){
+  if(col!=='eleves'&&col!=='notes')return getAllFull(col);
+  return getAllScoped(col).then(function(r){ if(r)return r; SCS.on=false; return getAllFull(col); },function(e){ SCS.on=false; console.warn('[supabase] lecture limitée au périmètre impossible, lecture complète',e&&e.message); return getAllFull(col); });
+}
+function getAllFull(col){
   return ready().then(function(c){
     var out=[],from=0,PAGE=1000;
     function next(){
@@ -22505,7 +22573,7 @@ function listen(col,cb){
     if(dead)return;
     ch=c.channel('pg-'+col+'-'+Math.random().toString(36).slice(2,7)).on('postgres_changes',{event:'*',schema:'public',table:'docs',filter:'col=eq.'+col},function(p){
       if(p.eventType==='DELETE'){var id=p.old&&p.old.id;if(id!=null)cache.delete(String(id));}
-      else if(p.new){cache.set(String(p.new.id),Object.assign({},p.new.data,{id:p.new.id}));}
+      else if(p.new){ if(!inScope(col,p.new.data))return; if(col==='eleves'&&SCS.on&&SCS.el)SCS.el.add(String(p.new.id)); cache.set(String(p.new.id),Object.assign({},p.new.data,{id:p.new.id}));}
       emit();}).subscribe();
   });}).catch(function(e){console.error('[supabase] listen',col,e);});
   return function(){dead=true;try{if(ch&&API.client)API.client.removeChannel(ch);}catch(e){}};
@@ -31706,6 +31774,12 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
       if(ec.secteur) return ko('Cette école appartient déjà à un secteur.');
       ec.secteur = u.sp_secteur; persistEcole(ec); return ok('École rattachée à votre secteur.');
     },
+    retirerEcole:function(u,id){
+      if(!isCPS(u)) return ko('Réservé au CPS.');
+      var ec = scopeEcoles(u).filter(function(e){ return e.id===id; })[0];
+      if(!ec) return ko('École hors de votre secteur.');
+      ec.secteur = ''; persistEcole(ec); return ok('École retirée de votre secteur (conservée, avec ses élèves et ses données).');
+    },
     definirSecteurEcole:function(u,id,name){
       if(!canSeeSecteur(u) || isCPS(u)) return ko('Action non autorisée.');
       var ec = scopeEcoles(u).filter(function(e){ return e.id===id; })[0];
@@ -31812,7 +31886,7 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
    'espEdtSave','espEdtAddRow','espImportEdt','espOnFiche','espDelFiche','espEditFiche','espSaveTabContent','espDelTab'
   ].forEach(function(name){
     var f=window[name]; if(typeof f!=='function') return;
-    window[name]=function(){ var u=me(); if(u && u.role==='cppp'){ notif('Consultation uniquement : ce profil ne peut pas modifier ces modules.'); return; } return f.apply(this,arguments); };
+    window[name]=function(){ var u=me(); if(false && u && u.role==='cppp'){ notif('Consultation uniquement : ce profil ne peut pas modifier ces modules.'); return; } return f.apply(this,arguments); };
   });
 
   /* ── Menu latéral et page SERVICE PÉDAGOGIE ──────────────────────── */
@@ -32006,14 +32080,14 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
     var libres=(DB.ecoles||[]).filter(function(e){ return u.structure_val && norm(e.iepp)===norm(u.structure_val) && !e.secteur; }).slice(0,100);
     var mineIds={}; mine.forEach(function(e){ mineIds[e.id]=1; });
     var autresL=(DB.ecoles||[]).filter(function(e){ return u.structure_val && norm(e.iepp)===norm(u.structure_val) && !mineIds[e.id] && e.secteur; }).sort(function(a,b){ return String(a.secteur).localeCompare(String(b.secteur))||String(a.nom).localeCompare(String(b.nom)); });
-    var autres = autresL.length ? '<div class="card" style="margin-top:14px;"><div class="card-header"><h3>👁 Autres écoles de l’IEPP · '+autresL.length+' <span style="font-size:11px;font-weight:400;color:var(--text3);">(consultation seule)</span></h3></div><div class="table-wrap"><table><thead><tr><th>École</th><th>Secteur</th></tr></thead><tbody>'+autresL.slice(0,300).map(function(e){ return '<tr><td>'+esc(e.nom)+'</td><td>'+esc(e.secteur)+'</td></tr>'; }).join('')+'</tbody></table></div></div>' : '';
+    var autres = false && autresL.length ? '<div class="card" style="margin-top:14px;"><div class="card-header"><h3>👁 Autres écoles de l’IEPP · '+autresL.length+' <span style="font-size:11px;font-weight:400;color:var(--text3);">(consultation seule)</span></h3></div><div class="table-wrap"><table><thead><tr><th>École</th><th>Secteur</th></tr></thead><tbody>'+autresL.slice(0,300).map(function(e){ return '<tr><td>'+esc(e.nom)+'</td><td>'+esc(e.secteur)+'</td></tr>'; }).join('')+'</tbody></table></div></div>' : '';
     var s=u.sp_secteur;
     var c1= s
       ? '<p>Secteur : <strong>'+esc(s)+'</strong> · IEPP : '+esc(u.structure_val||'—')+'</p><div style="display:flex;gap:8px;flex-wrap:wrap;"><input type="text" id="sp-s-new" class="filter-select" placeholder="Nouveau nom du secteur" style="width:260px;"><button class="btn btn-secondary btn-sm" data-act="s-rename">✏️ Renommer</button><button class="btn btn-secondary btn-sm" data-act="s-del" style="color:var(--danger);">🗑 Supprimer le secteur</button></div>'
       : '<p style="color:var(--text3);">Vous n’avez pas encore de secteur.</p><div style="display:flex;gap:8px;"><input type="text" id="sp-s-new" class="filter-select" placeholder="Nom du secteur" style="width:260px;"><button class="btn btn-primary btn-sm" data-act="s-create">＋ Créer mon secteur</button></div>';
     var rows=mine.map(function(e){
       var l=idsEcoleLiee(e.id);
-      return '<tr><td><strong>'+esc(e.nom)+'</strong></td><td><code style="font-size:11px;">'+esc(e.code||'—')+'</code></td><td>'+l.eleves+'</td><td><button class="icon-btn" data-act="e-edit" data-id="'+esc(e.id)+'" title="Modifier">✏️</button><button class="icon-btn" data-act="e-del" data-id="'+esc(e.id)+'" title="Supprimer">🗑</button></td></tr>';
+      return '<tr><td><strong>'+esc(e.nom)+'</strong></td><td><code style="font-size:11px;">'+esc(e.code||'—')+'</code></td><td>'+l.eleves+'</td><td><button class="icon-btn" data-act="e-edit" data-id="'+esc(e.id)+'" title="Modifier">✏️</button><button class="icon-btn" data-act="e-unclaim" data-id="'+esc(e.id)+'" title="Retirer de mon secteur (l’école est conservée)">↩️</button><button class="icon-btn" data-act="e-del" data-id="'+esc(e.id)+'" title="Supprimer">🗑</button></td></tr>';
     }).join('') || '<tr><td colspan="4" class="empty-state">Aucune école dans votre secteur.</td></tr>';
     var lib = libres.length ? '<div class="card" style="margin-top:14px;"><div class="card-header"><h3>Écoles de mon IEPP sans secteur</h3></div><div class="table-wrap"><table><tbody>'+libres.map(function(e){ return '<tr><td>'+esc(e.nom)+'</td><td style="text-align:right;"><button class="btn btn-secondary btn-sm" data-act="e-claim" data-id="'+esc(e.id)+'"'+(s?'':' disabled')+'>Rattacher à mon secteur</button></td></tr>'; }).join('')+'</tbody></table></div></div>' : '';
     return '<div class="card"><div class="card-header"><h3>🗺️ Mon secteur</h3></div><div style="padding:16px;">'+c1+'</div></div>'+
@@ -32096,6 +32170,7 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
     else if(act==='s-rename'){ r=ops.renommerSecteur(u,($('sp-s-new')||{}).value); }
     else if(act==='s-del'){ if(!confirm('Supprimer votre secteur ? Les écoles sont conservées mais n’appartiendront plus à aucun secteur.')) return; r=ops.supprimerSecteur(u); }
     else if(act==='e-claim'){ r=ops.rattacherEcole(u,id); }
+    else if(act==='e-unclaim'){ if(!confirm('Retirer cette école de votre secteur ? L’école, ses élèves et ses données sont conservés ; elle ne sera plus dans votre secteur.')) return; r=ops.retirerEcole(u,id); }
     else if(act==='e-add'){ formEcole('Ajouter une école',null,function(n,c){ return ops.ajouterEcole(u,{nom:n,code:c}); }); return; }
     else if(act==='e-edit'){ var ec=scopeEcoles(u).filter(function(e){ return e.id===id; })[0]; if(!ec) return; formEcole('Modifier l’école',ec,function(n,c){ return ops.modifierEcole(u,id,{nom:n,code:c}); }); return; }
     else if(act==='e-del'){ if(!confirm('Supprimer cette école ? Cette action est refusée si l’école contient des élèves ou des comptes.')) return; r=ops.supprimerEcole(u,id); }
@@ -36941,14 +37016,14 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
    var l=g.querySelector('.nav-group-label');if(l&&l.textContent!==NOM)l.textContent=NOM;
    var h=$('sp-head');if(h){var t=h.childNodes;for(var i=0;i<t.length;i++){if(t[i].nodeType===3&&/SERVICE|ÉTAT/i.test(t[i].textContent)&&t[i].textContent.trim()!==NOM.toUpperCase()){t[i].textContent=' '+NOM.toUpperCase()+' ';}}}
    if(!permis(me()))g.style.display='none';
-   var tt=$('topbar-title'),p=$('page-service-pedagogie');if(tt&&p&&p.classList.contains('active')&&tt.textContent!==NOM)tt.textContent=NOM;
+   var tt=$('topbar-title'),p=$('page-service-pedagogie');var NT=document.querySelector('#sp-sub [data-sp="secteurs"].active')?'Secteurs et écoles':NOM;if(tt&&p&&p.classList.contains('active')&&tt.textContent!==NT)tt.textContent=NT;
  }
  setInterval(renomme,700);setTimeout(renomme,200);
  var sp0=W.showPage;
  if(typeof sp0==='function'&&!sp0.__pgrn){
    var w=function(n){
      if(n==='service-pedagogie'&&!permis(me())){try{showNotif('Accès réservé (Directeur, correspondants, CPPP/CPI/CPS, Super Admin)','error');}catch(e){}return;}
-     var r=sp0.apply(this,arguments);if(n==='service-pedagogie'){var tt=$('topbar-title');if(tt)tt.textContent=NOM;}return r;};
+     var r=sp0.apply(this,arguments);if(n==='service-pedagogie'){var tt=$('topbar-title');if(tt)tt.textContent=document.querySelector('#sp-sub [data-sp="secteurs"].active')?'Secteurs et écoles':NOM;}return r;};
    w.__pgrn=1;W.showPage=w;try{(0,eval)('showPage=window.showPage');}catch(e){}
  }
 
@@ -40553,6 +40628,7 @@ function verifyAbsent(col,ids){
       var f={}; r.data.forEach(function(x){ f[String(x.id)]=1; }); part.forEach(function(x){ if(!f[x]) out.push(x); }); }); }); },Promise.resolve()).then(function(){ return out; },function(){ return []; });
 }
 function analyze(col,list){
+  if(list&&list.__scoped) return Promise.resolve();   /* lecture limitée au périmètre : jamais de détection de suppression sur une liste partielle */
   return ensureKnown().then(function(){
     var K=KN[col]||(KN[col]=new Set()),S=new Set(),i;
     for(i=0;i<list.length;i++){ var id=rid(col,list[i]); if(id) S.add(id); }
@@ -41575,6 +41651,303 @@ W.PGBP={stats:function(){ return ST; },run:run,printUp:printUp,quick:quick,zip:z
  W.PGSN={cm2Html:cm2Html,refresh:function(){ lastHtml=''; renderSaisie(); cm2Refresh(); },state:{saisie:stSaisie,cm2:stCm2},actif:actif,build:'1.2'};
 })();
 </script>
+<script id="pgnep-cppp-actions">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-cppp-actions] — CPPP / CPS / CPI : mêmes activités qu'un correspondant, dans leur périmètre
+   (CPS : son secteur ; CPPP / CPI : leur IEPP). Ils peuvent saisir / modifier comme un correspondant,
+   mais ne gèrent aucun compte (page « Comptes » et création de comptes inaccessibles).
+   Le périmètre reste imposé par getScopeEcoles (module Service Pédagogie, fail-closed).
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGCA)return;
+ var W=window,D=document;
+ function me(){try{return (0,eval)('currentUser');}catch(e){return null;}}
+ function isC(){var u=me();return !!u&&u.role==='cppp';}
+ var oce=W.canEdit;
+ if(typeof oce==='function'){ var ne=function(){ return isC()?true:oce.apply(this,arguments); }; W.canEdit=ne; try{(0,eval)('canEdit=window.canEdit');}catch(e){} }
+ function tick(){ try{ if(!isC())return;
+   var b=D.getElementById('btn-add'); if(b&&b.style.display==='none') b.style.display='flex';
+   var c=D.getElementById('nav-comptes'); if(c&&c.style.display!=='none') c.style.display='none';
+ }catch(e){} }
+ setInterval(tick,1200);
+ /* création / modification de compte : jamais pour un CPPP / CPS / CPI */
+ ['saveCompte','saveSaCompte','openSaCompteModal','deleteCompte','delCompte'].forEach(function(n){
+   var f=W[n]; if(typeof f!=='function'||f.__pgca)return;
+   var w=function(){ if(isC()){ try{ showNotif('Les comptes sont gérés par l’administration : action non autorisée pour ce profil.','error'); }catch(e){} return; } return f.apply(this,arguments); };
+   w.__pgca=1; Object.keys(f).forEach(function(k){try{w[k]=f[k];}catch(e){}}); W[n]=w; try{(0,eval)(n+'=window.'+n);}catch(e){}
+ });
+ W.PGCA={build:'1.0'};
+})();
+</script>
+
+<script id="pgnep-session-fiable">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-session-fiable] — Changement de compte sans actualiser la page.
+   Problème : à la déconnexion, la fermeture de la session cloud (signOut) se poursuivait en arrière-plan ;
+   en se reconnectant aussitôt avec un autre compte, la nouvelle connexion restait « en cours »
+   (verrou de session / session effacée après coup) jusqu'à l'actualisation.
+   Correctif : (1) la session locale est fermée immédiatement (sans attente réseau), la révocation
+   serveur part en arrière-plan ; (2) la connexion suivante attend la fin de la fermeture (4 s maxi) ;
+   (3) garde-fou : si une connexion dure plus de 45 s, le bouton est rendu et un message invite à réessayer.
+   Aucune donnée, aucun compte, aucune règle de synchronisation n'est modifié.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGSF)return;
+ var W=window,D=document,pending=null;
+ function cu(){try{return (0,eval)('currentUser');}catch(e){return null;}}
+ function wrapSO(){
+   var fb=W._fb; if(!fb||typeof fb.signOut!=='function'||fb.signOut.__pgsf)return;
+   var orig=fb.signOut;
+   var w=function(){
+     var c=W.PGSB&&W.PGSB.client, p;
+     try{
+       if(c&&c.auth&&typeof c.auth.signOut==='function'){
+         var jwt=null;
+         p=c.auth.getSession().then(function(r){ jwt=r&&r.data&&r.data.session&&r.data.session.access_token;
+           return c.auth.signOut({scope:'local'}); }).then(function(res){
+           /* révocation côté serveur en arrière-plan, sans bloquer */
+           try{ if(jwt&&c.supabaseUrl&&c.supabaseKey) fetch(c.supabaseUrl+'/auth/v1/logout?scope=global',{method:'POST',keepalive:true,headers:{apikey:c.supabaseKey,Authorization:'Bearer '+jwt}}).catch(function(){}); }catch(e){}
+           return res; });
+       } else p=Promise.resolve(orig.apply(this,arguments));
+     }catch(e){ p=Promise.resolve(); }
+     pending=Promise.race([p.catch(function(){}),new Promise(function(r){setTimeout(r,4000);})]);
+     return p;
+   };
+   w.__pgsf=1; fb.signOut=w;
+ }
+ setInterval(wrapSO,700); wrapSO();
+ function wrapLogin(){
+   var f=W.doLogin; if(typeof f!=='function'||f.__pgsf)return;
+   var w=function(){
+     var self=this,args=arguments;
+     var go=function(){
+       var r=f.apply(self,args);
+       var t0=Date.now();
+       var iv=setInterval(function(){
+         var b=D.querySelector('.login-btn');
+         if(cu()||!b||!/…|\.\.\./.test(b.textContent)){ clearInterval(iv); return; }
+         if(Date.now()-t0>45000){
+           clearInterval(iv); b.disabled=false; b.textContent='Se connecter →';
+           var e=D.getElementById('login-error'); if(e){ e.textContent='⚠️ La connexion a pris trop de temps. Vérifiez le réseau puis réessayez.'; e.style.display='block'; }
+         }
+       },1500);
+       return r;
+     };
+     if(pending){ var p=pending; pending=null; p.then(go,go); return; }
+     return go();
+   };
+   w.__pgsf=1; Object.keys(f).forEach(function(k){try{w[k]=f[k];}catch(e){}}); W.doLogin=w; try{(0,eval)('doLogin=window.doLogin');}catch(e){}
+ }
+ /* se place en dernier : après les autres enrobages de doLogin */
+ window.addEventListener('load',function(){ setTimeout(wrapLogin,1200); });
+ setTimeout(wrapLogin,3000);
+ W.PGSF={build:'1.0'};
+})();
+</script>
+
+<script id="pgnep-gestion-secteurs">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-gestion-secteurs] — Gestion des secteurs (Service Pédagogie → Secteurs et écoles)
+   pour le Super Administrateur, les correspondants et les CPPP / CPI :
+   créer, renommer, supprimer un secteur et gérer les écoles qui le composent, dans leur périmètre
+   (Super Admin : tout ; correspondant / CPPP / CPI : leur IEPP). Les CPS gardent leur écran « Mon secteur ».
+   Un secteur = le nom porté par ses écoles (ecole.secteur) ; une école n'est jamais supprimée ni ses données touchées.
+   La liste de saisie libre existante est conservée sous le gestionnaire.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGGS)return;
+ var W=window,D=document,open={};
+ function $(i){return D.getElementById(i);}
+ function me(){try{return (typeof getCurrentUserData==='function'&&getCurrentUserData())||(0,eval)('currentUser');}catch(e){return null;}}
+ function norm(s){return String(s==null?'':s).trim().toLowerCase();}
+ function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+ function notif(m,t){try{showNotif(m,t||'info');}catch(e){}}
+ function isSA(u){return !!u&&(u.role==='admin'||u.login==='diomande');}
+ function isCPS(u){return !!u&&u.role==='cppp'&&u.sp_fonction==='CPS';}
+ function can(u){return !!u&&(isSA(u)||u.role==='correspondant'||(u.role==='cppp'&&!isCPS(u)));}
+ function scope(u){
+   var all=(typeof DB!=='undefined'&&DB.ecoles)?DB.ecoles:[];
+   if(isSA(u))return all.slice();
+   if(!u||!u.structure_val)return [];
+   return all.filter(function(e){return e.iepp&&norm(e.iepp)===norm(u.structure_val);});
+ }
+ function pEc(e){try{save('ecoles');}catch(x){} try{if(W._firebaseReady&&W._fb)W._fb.set('ecoles',e.id,e).catch(function(){});}catch(x){}}
+ function pUs(u){try{save('users');}catch(x){} try{if(W._firebaseReady&&W._fb)W._fb.set('users',u.login,u).catch(function(){});}catch(x){}}
+ /* secteurs du périmètre : { iepp, nom, ecoles:[] } */
+ function secteurs(u){
+   var m={},sc=scope(u);
+   sc.forEach(function(e){ if(e.secteur){ var k=norm(e.iepp)+'||'+norm(e.secteur); (m[k]=m[k]||{iepp:e.iepp||'',nom:e.secteur,ecoles:[]}).ecoles.push(e); } });
+   (DB.users||[]).forEach(function(x){ if(isCPS(x)&&x.sp_secteur&&x.structure_val){ var k=norm(x.structure_val)+'||'+norm(x.sp_secteur);
+     if(!m[k]&&(isSA(u)||norm(u.structure_val)===norm(x.structure_val))) m[k]={iepp:x.structure_val,nom:x.sp_secteur,ecoles:[]}; } });
+   return Object.keys(m).map(function(k){return m[k];}).sort(function(a,b){return String(a.iepp).localeCompare(String(b.iepp))||String(a.nom).localeCompare(String(b.nom));});
+ }
+ function ieppList(u){var m={};scope(u).forEach(function(e){if(e.iepp)m[e.iepp]=1;});return Object.keys(m).sort();}
+ function pris(iepp,nom,except){return secteurs(me()).some(function(s){return norm(s.iepp)===norm(iepp)&&norm(s.nom)===norm(nom)&&norm(s.nom)!==norm(except);});}
+ function cpsOf(iepp,nom){return (DB.users||[]).filter(function(x){return isCPS(x)&&norm(x.structure_val)===norm(iepp)&&norm(x.sp_secteur)===norm(nom);});}
+ var ops={
+   creer:function(u,iepp,nom,ids){
+     nom=String(nom||'').trim(); if(!can(u))return 'Action non autorisée.';
+     if(!iepp)return 'Choisissez l’IEPP.'; if(!nom)return 'Saisissez le nom du secteur.';
+     if(pris(iepp,nom))return 'Ce secteur existe déjà dans cette IEPP.';
+     var ecs=scope(u).filter(function(e){return ids.indexOf(e.id)>=0&&norm(e.iepp)===norm(iepp)&&!e.secteur;});
+     if(!ecs.length)return 'Cochez au moins une école sans secteur : un secteur est défini par ses écoles.';
+     ecs.forEach(function(e){e.secteur=nom;pEc(e);}); return {ok:ecs.length+' école(s) rattachée(s) au secteur « '+nom+' ».'};
+   },
+   renommer:function(u,iepp,old,nom){
+     nom=String(nom||'').trim(); if(!can(u))return 'Action non autorisée.'; if(!nom)return 'Saisissez le nouveau nom.';
+     if(norm(nom)===norm(old))return {ok:'Aucun changement.'};
+     if(pris(iepp,nom,old))return 'Ce secteur existe déjà dans cette IEPP.';
+     scope(u).forEach(function(e){ if(norm(e.iepp)===norm(iepp)&&norm(e.secteur)===norm(old)){e.secteur=nom;pEc(e);} });
+     cpsOf(iepp,old).forEach(function(x){x.sp_secteur=nom;pUs(x);}); return {ok:'Secteur renommé en « '+nom+' ».'};
+   },
+   supprimer:function(u,iepp,old){
+     if(!can(u))return 'Action non autorisée.'; var n=0;
+     scope(u).forEach(function(e){ if(norm(e.iepp)===norm(iepp)&&norm(e.secteur)===norm(old)){e.secteur='';pEc(e);n++;} });
+     cpsOf(iepp,old).forEach(function(x){x.sp_secteur='';pUs(x);}); return {ok:'Secteur supprimé ; '+n+' école(s) conservée(s), sans secteur.'};
+   },
+   ecoles:function(u,iepp,nom,ids){
+     if(!can(u))return 'Action non autorisée.'; var a=0,r=0;
+     scope(u).forEach(function(e){ if(norm(e.iepp)!==norm(iepp))return; var dedans=norm(e.secteur)===norm(nom), veut=ids.indexOf(e.id)>=0;
+       if(veut&&!e.secteur){e.secteur=nom;pEc(e);a++;} else if(!veut&&dedans){e.secteur='';pEc(e);r++;} });
+     return {ok:'Secteur mis à jour : '+a+' école(s) ajoutée(s), '+r+' retirée(s).'};
+   }
+ };
+ function html(u){
+   var ss=secteurs(u),ip=ieppList(u),h='';
+   h+='<div class="card" id="gs-root"><div class="card-header"><h3>🗺️ Gestion des secteurs'+(isSA(u)?'':' de mon IEPP')+'</h3><button class="btn btn-primary btn-sm" data-gs="new">＋ Nouveau secteur</button></div><div style="padding:14px;">';
+   if(open.__new){
+     var cur=open.__iepp||ip[0]||'';
+     h+='<div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:12px;"><strong>Nouveau secteur</strong><div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;">'+
+        '<input type="text" id="gs-nom" class="filter-select" placeholder="Nom du secteur" style="width:240px;">'+
+        (ip.length>1?'<select id="gs-iepp" class="filter-select" data-gs-chg="iepp">'+ip.map(function(x){return '<option'+(norm(x)===norm(cur)?' selected':'')+'>'+esc(x)+'</option>';}).join('')+'</select>':'<span style="align-self:center;font-size:12px;">IEPP : <b>'+esc(cur||'—')+'</b></span>')+'</div>'+
+        listeEcoles(u,cur,'',false)+
+        '<div style="margin-top:8px;display:flex;gap:8px;"><button class="btn btn-primary btn-sm" data-gs="create">Créer le secteur</button><button class="btn btn-secondary btn-sm" data-gs="cancel">Annuler</button></div></div>';
+   }
+   if(!ss.length) h+='<p style="color:var(--text3);">Aucun secteur pour le moment. Cliquez sur « Nouveau secteur ».</p>';
+   ss.forEach(function(s,i){
+     var k=norm(s.iepp)+'||'+norm(s.nom), o=open[k];
+     h+='<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><div style="flex:1;min-width:200px;"><strong>'+esc(s.nom)+'</strong><br><span style="font-size:11.5px;color:var(--text3);">'+esc(s.iepp)+' · '+s.ecoles.length+' école(s)</span></div>'+
+        '<button class="btn btn-secondary btn-sm" data-gs="manage" data-i="'+i+'">🏫 Écoles</button><button class="btn btn-secondary btn-sm" data-gs="rename" data-i="'+i+'">✏️ Renommer</button><button class="btn btn-sm" style="color:#DC2626;" data-gs="del" data-i="'+i+'">🗑 Supprimer</button></div>';
+     if(o) h+='<div style="margin-top:8px;">'+listeEcoles(u,s.iepp,s.nom,true)+'<div style="margin-top:8px;display:flex;gap:8px;"><button class="btn btn-primary btn-sm" data-gs="save" data-i="'+i+'">💾 Enregistrer</button><button class="btn btn-secondary btn-sm" data-gs="cancel">Fermer</button></div></div>';
+     h+='</div>';
+   });
+   h+='<p style="font-size:11.5px;color:var(--text3);margin:6px 0 0;">Supprimer un secteur ne supprime aucune école ni aucune donnée : les écoles restent dans l’IEPP, sans secteur.</p></div></div>';
+   return h;
+ }
+ function listeEcoles(u,iepp,nom,withIn){
+   var l=scope(u).filter(function(e){return norm(e.iepp)===norm(iepp)&&(!e.secteur||(withIn&&norm(e.secteur)===norm(nom)));}).sort(function(a,b){return String(a.nom).localeCompare(String(b.nom));});
+   if(!l.length)return '<p style="font-size:12px;color:var(--text3);">Aucune école disponible (sans secteur) dans cette IEPP.</p>';
+   return '<div style="max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;">'+l.map(function(e){
+     return '<label style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:12.5px;cursor:pointer;"><input type="checkbox" class="gs-ck" value="'+esc(e.id)+'"'+(withIn&&norm(e.secteur)===norm(nom)?' checked':'')+'> '+esc(e.nom)+(e.secteur&&!withIn?'':'')+'</label>';}).join('')+'</div>';
+ }
+ function checked(){return [].slice.call(D.querySelectorAll('#gs-root .gs-ck:checked')).map(function(c){return c.value;});}
+ function refresh(){try{ if(W.PGSP&&W.PGSP.go)W.PGSP.go('secteurs'); }catch(e){} }
+ function res(r){ if(typeof r==='string'){notif(r,'error');return false;} notif(r.ok,'success');return true; }
+ D.addEventListener('click',function(ev){
+   var b=ev.target.closest&&ev.target.closest('[data-gs]'); if(!b||!$('gs-root')||!$('gs-root').contains(b))return;
+   var u=me(); if(!can(u))return; var a=b.getAttribute('data-gs'),i=+b.getAttribute('data-i'),ss=secteurs(u),s=ss[i];
+   if(a==='new'){open={__new:1,__iepp:ieppList(u)[0]};refresh();return;}
+   if(a==='cancel'){open={};refresh();return;}
+   if(a==='create'){ var sel=$('gs-iepp'); var ie=sel?sel.value:(open.__iepp||ieppList(u)[0]); if(res(ops.creer(u,ie,($('gs-nom')||{}).value,checked()))){open={};refresh();} return; }
+   if(!s)return; var k=norm(s.iepp)+'||'+norm(s.nom);
+   if(a==='manage'){var was=open[k];open={};if(!was)open[k]=1;refresh();return;}
+   if(a==='save'){ if(res(ops.ecoles(u,s.iepp,s.nom,checked()))){open={};refresh();} return; }
+   if(a==='rename'){ var n=W.prompt('Nouveau nom du secteur « '+s.nom+' » :',s.nom); if(n==null)return; if(res(ops.renommer(u,s.iepp,s.nom,n))){open={};refresh();} return; }
+   if(a==='del'){ if(!W.confirm('Supprimer le secteur « '+s.nom+' » ? Les '+s.ecoles.length+' école(s) sont conservées, sans secteur.'))return; if(res(ops.supprimer(u,s.iepp,s.nom))){open={};refresh();} return; }
+ });
+ D.addEventListener('change',function(ev){ var t=ev.target; if(t&&t.getAttribute&&t.getAttribute('data-gs-chg')==='iepp'&&$('gs-root')&&$('gs-root').contains(t)){ open.__iepp=t.value; var nm=($('gs-nom')||{}).value; refresh(); setTimeout(function(){var e=$('gs-nom'); if(e)e.value=nm||'';},0);} });
+ /* injection au-dessus de la liste existante, à chaque affichage de la page Secteurs */
+ function inject(){
+   try{
+     var u=me(),r=$('sp-root'); if(!r||!can(u)||$('gs-root'))return;
+     if(!r.querySelector('.sp-sm'))return;        /* page Secteurs (vue non-CPS) affichée */
+     r.insertAdjacentHTML('afterbegin',html(u)+'<div style="height:12px"></div>');
+   }catch(e){}
+ }
+ setInterval(inject,400);
+ W.PGGS={build:'1.0',ops:ops,secteurs:secteurs};
+})();
+</script>
+
+<script id="pgnep-menu-secteurs">
+/* [pgnep-menu-secteurs] — « Secteurs et écoles » devient un menu à part entière du menu latéral
+   (au lieu d'un sous-menu de « État des résultats des compositions »). Même page, mêmes droits :
+   le sous-menu d'origine est simplement masqué ; rien n'est supprimé. */
+(function(){
+ if(window.PGMS)return;
+ var D=document;
+ function $(i){return D.getElementById(i);}
+ function tick(){
+   try{
+     var sub=D.querySelector('#sp-sub [data-sp="secteurs"]'), top=$('grp-secteurs'), g=$('grp-sp');
+     if(!sub||!g){ if(top)top.style.display='none'; return; }
+     sub.style.display='none';
+     if(!top){
+       top=D.createElement('div'); top.className='nav-group'; top.id='grp-secteurs';
+       top.innerHTML='<div class="nav-item" id="nav-secteurs-top" style="display:flex"><span class="nav-icon">🗺️</span> Secteurs et écoles</div>';
+       g.parentNode.insertBefore(top,g.nextSibling);
+       top.addEventListener('click',function(){
+         try{ if(window.PGSP&&PGSP.go){ PGSP.go('secteurs'); var s=$('sp-sub'),h=$('sp-head'); if(s)s.classList.remove('open'); if(h)h.classList.remove('open'); } }catch(e){}
+       });
+     }
+     top.style.display=''; top.style.cssText=top.style.cssText;
+     var act=sub.classList.contains('active')&&$('page-service-pedagogie')&&$('page-service-pedagogie').classList.contains('active');
+     var it=$('nav-secteurs-top'); if(it)it.classList.toggle('active',!!act);
+   }catch(e){}
+ }
+ setInterval(tick,500); setTimeout(tick,300);
+ window.PGMS={build:'1.0'};
+})();
+</script>
+
+<script id="pgnep-notes-enseignants">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-notes-enseignants] — Seuls les maîtres de classe (instituteur / bénévole) saisissent et modifient les notes
+   (le Super Administrateur conserve l'accès de maintenance). Directeur, correspondants, CPPP / CPS / CPI, coordinateur,
+   cabinet, lecteur : consultation seule des notes (saisie, modification, suppression, imports et grille CM2 refusés).
+   La correction d'une note déjà enregistrée par le maître reste soumise à l'accord du Directeur (module « Corrections de notes »,
+   inchangé) : demande avec motif → autorisation du Directeur → modification enregistrée par le maître.
+   Aucune donnée n'est modifiée ; seules les actions d'écriture sont refusées à ces profils.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGNE)return;
+ var W=window,D=document;
+ function me(){try{return (typeof getCurrentUserData==='function'&&getCurrentUserData())||(0,eval)('currentUser');}catch(e){return null;}}
+ function isSA(u){return !!u&&(u.role==='admin'||u.login==='diomande');}
+ function bloque(){var u=me(); if(!u||!u.role)return false; if(isSA(u))return false; return !(u.role==='instituteur'||u.role==='benevole');}
+ var MSG='🔒 Seuls les enseignants (maîtres de classe) saisissent et modifient les notes. Une correction passe par une demande au Directeur.';
+ var lastN=0;
+ function refuse(){ if(Date.now()-lastN>1500){lastN=Date.now(); try{showNotif(MSG,'error');}catch(e){}} }
+ function rebind(n,w){ W[n]=w; try{(0,eval)(n+'=window.'+n);}catch(e){} }
+ function wrapFn(n,pred){
+   var f=W[n]; if(typeof f!=='function'||f.__pgne)return;
+   var w=function(){ if(bloque()&&(!pred||pred())){ refuse(); return; } return f.apply(this,arguments); };
+   w.__pgne=1; Object.keys(f).forEach(function(k){try{w[k]=f[k];}catch(e){}}); rebind(n,w);
+ }
+ function notesImport(){ try{ return typeof getImportType==='function'&&getImportType()==='notes'; }catch(e){ return false; } }
+ function lock(){
+   try{
+     if(!bloque())return;
+     /* formulaire de saisie : champs en lecture seule */
+     D.querySelectorAll('#note-form-card input, #note-form-card select').forEach(function(i){ if(!i.disabled){ i.disabled=true; i.title='Consultation seule : saisie réservée aux enseignants'; } });
+     D.querySelectorAll('#note-form-card button').forEach(function(b){ if(/enregistr/i.test(b.textContent)&&b.style.display!=='none') b.style.display='none'; });
+   }catch(e){}
+ }
+ function tick(){
+   try{
+     wrapFn('saveNote'); wrapFn('deleteNote'); 
+     wrapFn('saveImport',notesImport); wrapFn('showImportMatierePreview');
+     if(W.PGCOR&&typeof PGCOR.cell==='function'&&!PGCOR.cell.__pgne){
+       var oc=PGCOR.cell; var w=function(){ if(bloque()){ refuse(); return false; } return oc.apply(this,arguments); }; w.__pgne=1; PGCOR.cell=w;
+     }
+     lock();
+   }catch(e){}
+ }
+ setInterval(tick,1500); setTimeout(tick,800);
+ W.PGNE={bloque:bloque,version:'1.0'};
+})();
+</script>
+
 <script id="pgnep-synchro-perimetre">
 /* ═════════════════════════════════════════════════════════════════════════
    [pgnep-synchro-perimetre] — MESSAGES DE SYNCHRO DE MASSE RÉSERVÉS AU SUPER ADMINISTRATEUR (build 2026.12.11.25) — 100 % additif
