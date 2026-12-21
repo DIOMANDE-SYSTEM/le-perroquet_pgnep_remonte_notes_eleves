@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="pgnep-build" content="2026.12.19.74">
+<meta name="pgnep-build" content="2026.12.21.82">
 <script id="pgnep-ls-overflow">
 /* ═════════════════════════════════════════════════════════════════════
    PGNEP_LS — Débordement automatique de localStorage vers IndexedDB
@@ -22519,6 +22519,9 @@ function getAllScoped(col){
     return scopedEcoleIds(c,spec).then(function(ids){
       if(!ids||!ids.length)return null;
       var idl=ids.slice(0,400);
+      /* petite base : une lecture complète (quelques pages) est plus rapide que des dizaines de requêtes filtrées */
+      var pre=(col==='notes')?c.from('docs').select('id',{count:'exact',head:true}).eq('col','notes').then(function(r){return (r&&!r.error&&r.count!=null)?r.count:null;},function(){return null;}):Promise.resolve(null);
+      return pre.then(function(nn){ var small=(nn!=null&&nn<=15000);
       if(col==='eleves'){
         return pageAll(function(){return c.from('docs').select('id,data').eq('col','eleves').in('data->>ecole_id',idl).order('id',{ascending:true});}).then(function(l){
           if(!l.length)return null; SCS.ids=new Set(idl); SCS.el=new Set(l.map(function(x){return String(x.id);})); SCS.on=true; l.__scoped=true; return l; });
@@ -22526,11 +22529,13 @@ function getAllScoped(col){
       /* notes : celles des élèves du périmètre (par lots), plus celles qui portent l'école */
       return (SCS.el?Promise.resolve(Array.from(SCS.el)):pageAll(function(){return c.from('docs').select('id,data').eq('col','eleves').in('data->>ecole_id',idl).order('id',{ascending:true});}).then(function(l){SCS.ids=new Set(idl);SCS.el=new Set(l.map(function(x){return String(x.id);}));return Array.from(SCS.el);})).then(function(el){
         if(!el.length)return null;
-        var chunks=[],i,seen={},out=[]; for(i=0;i<el.length;i+=100)chunks.push(el.slice(i,i+100));
+        if(small){ var set=new Set(el); return getAllFull('notes').then(function(all){ var o2=all.filter(function(x){return set.has(String(x.eleve_id))||(SCS.ids&&SCS.ids.has(String(x.ecole_id)));}); o2.__scoped=true; SCS.on=true; return o2; }); }
+        var chunks=[],i,seen={},out=[]; for(i=0;i<el.length;i+=250)chunks.push(el.slice(i,i+250));
         var jobs=chunks.map(function(ch){return function(){return pageAll(function(){return c.from('docs').select('id,data').eq('col','notes').in('data->>eleve_id',ch).order('id',{ascending:true});});};});
         jobs.push(function(){return pageAll(function(){return c.from('docs').select('id,data').eq('col','notes').in('data->>ecole_id',idl).order('id',{ascending:true});});});
         var k=0; function worker(){ if(k>=jobs.length)return Promise.resolve(); var j=jobs[k++]; return j().then(function(l){ l.forEach(function(x){ if(!seen[x.id]){seen[x.id]=1;out.push(x);} }); }).then(worker); }
-        return Promise.all([worker(),worker(),worker()]).then(function(){ out.__scoped=true; SCS.on=true; return out; });
+        return Promise.all([worker(),worker(),worker(),worker()]).then(function(){ out.__scoped=true; SCS.on=true; return out; });
+      });
       });
     });
   });
@@ -22541,18 +22546,51 @@ function inScope(col,data){
   if(col==='notes')return !!SCS.el&&(SCS.el.has(String(data.eleve_id))||(SCS.ids&&SCS.ids.has(String(data.ecole_id))));
   return true;
 }
+/* lecture récente réutilisée par l'abonnement temps réel (évite de relire deux fois élèves et notes au démarrage) */
+var RECENT={};
 function getAll(col){
+  var p=getAllRaw(col);
+  if(col==='eleves'||col==='notes'){ var rec={t:Date.now(),p:p}; RECENT[col]=rec; p.catch(function(){ if(RECENT[col]===rec)delete RECENT[col]; }); }
+  return p;
+}
+function getAllRecent(col){
+  var r=RECENT[col];
+  if(r&&Date.now()-r.t<12000){ delete RECENT[col]; return r.p.then(function(a){ var o=a.map(function(x){return Object.assign({},x);}); if(a.__scoped)o.__scoped=true; return o; }); }
+  return getAll(col);
+}
+function getAllRaw(col){
   if(col!=='eleves'&&col!=='notes')return getAllFull(col);
   return getAllScoped(col).then(function(r){ if(r)return r; SCS.on=false; return getAllFull(col); },function(e){ SCS.on=false; console.warn('[supabase] lecture limitée au périmètre impossible, lecture complète',e&&e.message); return getAllFull(col); });
 }
 function getAllFull(col){
   return ready().then(function(c){
     var out=[],from=0,PAGE=1000;
+    function add(r){(r.data||[]).forEach(function(x){out.push(Object.assign({},x.data,{id:x.id}));});}
+    function page(f){return c.from('docs').select('id,data').eq('col',col).order('id',{ascending:true}).range(f,f+PAGE-1).then(function(r){ if(r.error)throw fail(r.error,'getAll '+col); return r; });}
+    /* pages suivantes lues en parallèle (4 à la fois) quand le nombre total est connu ; sinon lecture page par page comme avant */
+    function parallel(tot){
+      var offs=[],o;for(o=PAGE;o<tot+PAGE;o+=PAGE)offs.push(o);
+      var res=new Array(offs.length),k=0;
+      function worker(){ if(k>=offs.length)return Promise.resolve(); var i=k++; return page(offs[i]).then(function(r){res[i]=r;}).then(worker); }
+      return Promise.all([worker(),worker(),worker(),worker()]).then(function(){
+        var lastFull=false; res.forEach(function(r){add(r);lastFull=(r.data||[]).length===PAGE;});
+        if(lastFull){from=offs[offs.length-1]+PAGE;return next();}
+        return out;
+      });
+    }
     function next(){
-      return c.from('docs').select('id,data').eq('col',col).order('id',{ascending:true}).range(from,from+PAGE-1).then(function(r){
-        if(r.error)throw fail(r.error,'getAll '+col);
-        (r.data||[]).forEach(function(x){out.push(Object.assign({},x.data,{id:x.id}));});
-        if((r.data||[]).length===PAGE){from+=PAGE;return next();}
+      return page(from).then(function(r){
+        add(r);
+        if((r.data||[]).length===PAGE){
+          if(from===0){
+            return c.from('docs').select('id',{count:'exact',head:true}).eq('col',col).then(function(cr){
+              var tot=cr&&!cr.error?cr.count:null;
+              if(tot&&tot>PAGE*2)return parallel(tot);
+              from+=PAGE;return next();
+            },function(){from+=PAGE;return next();});
+          }
+          from+=PAGE;return next();
+        }
         return out;
       });
     }
@@ -22569,7 +22607,7 @@ function write(rec){
 function listen(col,cb){
   var cache=new Map(),ch=null,dead=false,t=null;
   function emit(){clearTimeout(t);t=setTimeout(function(){if(!dead)cb(Array.from(cache.values()));},120);}
-  getAll(col).then(function(a){if(dead)return;a.forEach(function(x){cache.set(String(x.id),x);});cb(a);return ready().then(function(c){
+  getAllRecent(col).then(function(a){if(dead)return;a.forEach(function(x){cache.set(String(x.id),x);});cb(a);return ready().then(function(c){
     if(dead)return;
     ch=c.channel('pg-'+col+'-'+Math.random().toString(36).slice(2,7)).on('postgres_changes',{event:'*',schema:'public',table:'docs',filter:'col=eq.'+col},function(p){
       if(p.eventType==='DELETE'){var id=p.old&&p.old.id;if(id!=null)cache.delete(String(id));}
@@ -37240,6 +37278,8 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
     tr('Taux d’admis (%)',f(S.pct.M),f(S.pct.F),f(S.pct.T))+tr('Taux d’échec (%)',S.pre.M?f(100-S.pct.M):'0',S.pre.F?f(100-S.pct.F):'0',S.pre.T?f(100-S.pct.T):'0')+
     '</table><p style="text-align:center;font-size:11px">Matière la plus faible : <b>'+esc(s.faible)+'</b></p>';
    var dis='<table class="pvt" style="max-width:640px;margin:8px auto"><tr><th>Discipline</th><th>% de réussite</th></tr>'+s.R.cols.map(function(k,i){return '<tr><td class="l">'+esc(k.label)+'</td><td>'+f(s.R.pcol[i])+'</td></tr>';}).join('')+'</table>';
+   var nh=headCM2(c,cx,'ÉTAT DES RÉSULTATS — '+lib.toUpperCase()); /* même en-tête que le relevé de notes (titre encadré, armoirie + année scolaire, Cours / École / Code DEPS) */
+   if(nh) return nh+'<div style="height:8px"></div>'+tab+dis+foot();
    return head()+'<h2>ÉTAT DES RÉSULTATS — '+lib.toUpperCase()+' — '+st.classe+'</h2><div class="sub">EPP : <b>'+esc(cx.ecole)+'</b> — Année scolaire '+esc(an())+'</div>'+tab+dis+foot();
  }
  function docBilan(){
@@ -37250,6 +37290,8 @@ console.log('✅ PGNEP : matières et barèmes personnalisés (CP1, CP2, CE1, CE
    var tab='<table class="pvt" style="max-width:640px;margin:8px auto"><tr><th>Décision de fin d’année</th><th>Garçons</th><th>Filles</th><th>Total</th></tr>'+tr('Effectif inscrit',X.rows)+tr('Admis(es)',ad)+tr('Refusé(e)s',re)+tr('Absent(e)s',ab)+
     '<tr><th style="text-align:left">% de réussite (admis / présents)</th><td>'+f(S.pct.M)+'</td><td>'+f(S.pct.F)+'</td><td>'+f(S.pct.T)+'</td></tr></table>';
    var rec='<table class="pvt" style="max-width:640px;margin:8px auto"><tr><th>Composition</th><th>Présents</th><th>Admis</th><th>% de réussite</th></tr>'+['c1','c2','c3','c4'].map(function(c,i){var s=X.R[i].stats;return '<tr><td class="l">'+(i<3?'Composition '+(i+1):'Composition de passage')+'</td><td>'+s.pre.T+'</td><td>'+s.adm.T+'</td><td>'+f(s.pct.T)+'</td></tr>';}).join('')+'</table>';
+   var nh=headCM2('dfa',cx,TIT.bilan); /* même en-tête que le relevé de notes */
+   if(nh) return nh+(X.passage?'':'<div style="text-align:center;font-size:11px;margin:6px 0"><i>Décision provisoire (compo de passage non saisie)</i></div>')+'<div style="height:8px"></div>'+tab+rec+foot();
    return head()+'<h2>'+TIT.bilan+' — '+st.classe+'</h2><div class="sub">EPP : <b>'+esc(cx.ecole)+'</b> — Année scolaire '+esc(an())+(X.passage?'':' — <i>décision provisoire (compo de passage non saisie)</i>')+'</div>'+tab+rec+foot();
  }
  function docHtml(){
@@ -41945,6 +41987,236 @@ W.PGBP={stats:function(){ return ST; },run:run,printUp:printUp,quick:quick,zip:z
  }
  setInterval(tick,1500); setTimeout(tick,800);
  W.PGNE={bloque:bloque,version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-notes-uniques">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-notes-uniques] — Une seule fiche de notes par élève et par évaluation, pour tous les utilisateurs.
+   Cause des doublons : deux saisies simultanées (deux appareils, hors réseau puis synchro, grille CM2 et formulaire)
+   créaient deux enregistrements différents pour le même élève et la même composition → deux bulletins.
+   Correctif : (1) à chaque chargement / synchro / avant un bulletin, les doublons sont fusionnés : la saisie la plus
+   récente fait foi, les matières présentes seulement dans l'ancienne sont reprises ; (2) la fiche en trop est retirée
+   (localement et du serveur) ; (3) la même règle s'applique partout, donc tous les appareils convergent vers la même fiche.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGNU)return;
+ var W=window,D=document,last='',busy=false;
+ function db(){return W.DB||null;}
+ function me(){try{return (typeof getCurrentUserData==='function'&&getCurrentUserData())||(0,eval)('currentUser');}catch(e){return null;}}
+ function nk(r){ var n=r&&r.notes; return n?Object.keys(n).filter(function(k){return n[k]!==''&&n[k]!=null;}).length:0; }
+ function better(a,b){ /* vrai si a doit l'emporter sur b */
+   var ha=String(a.horodatage||''),hb=String(b.horodatage||'');
+   if(ha!==hb)return ha>hb;
+   if(nk(a)!==nk(b))return nk(a)>nk(b);
+   return String(a.id)>String(b.id);
+ }
+ function heal(force){
+   var d=db(); if(!d||!Array.isArray(d.notes)||busy)return 0;
+   var sig=d.notes.length+':'+(d.notes[0]&&d.notes[0].id)+':'+(d.notes[d.notes.length-1]&&d.notes[d.notes.length-1].id);
+   if(!force&&sig===last)return 0;
+   busy=true; var removed=[];
+   try{
+     var by={},dup=false;
+     d.notes.forEach(function(r){ if(!r||!r.eleve_id||!r.eval_type)return; var k=r.eleve_id+'||'+r.eval_type; (by[k]=by[k]||[]).push(r); });
+     Object.keys(by).forEach(function(k){
+       var l=by[k]; if(l.length<2)return; dup=true;
+       var win=l.reduce(function(a,b){return better(a,b)?a:b;});
+       win.notes=win.notes||{};
+       l.forEach(function(r){ if(r===win)return;
+         Object.keys(r.notes||{}).forEach(function(m){ var v=r.notes[m]; if((win.notes[m]===undefined||win.notes[m]===''||win.notes[m]===null)&&v!==''&&v!=null) win.notes[m]=v; });
+         removed.push(r); });
+       try{ win._fus=(win._fus||0)+l.length-1; }catch(e){}
+       win._toSend=true;
+     });
+     if(dup){
+       var gone=new Set(removed.map(function(r){return r.id;}));
+       d.notes=d.notes.filter(function(r){return !gone.has(r.id);});
+       try{ if(typeof W.save==='function')W.save('notes'); else localStorage.setItem('pgnep_notes',JSON.stringify(d.notes)); }catch(e){}
+       var u=me(),ro=!u||u.role==='lecteur'||u.role==='cabinet';
+       if(!ro&&W._firebaseReady&&W._fb){
+         d.notes.forEach(function(r){ if(r._toSend){ delete r._toSend; try{ W._fb.set('notes',r.id,r).catch(function(){}); }catch(e){} } });
+         removed.forEach(function(r){ try{ W._fb.del('notes',r.id).catch(function(){}); }catch(e){} });
+       } else d.notes.forEach(function(r){ delete r._toSend; });
+       try{ if(typeof W.updateStats==='function')W.updateStats(); }catch(e){}
+       try{ if(u&&(u.role==='admin'||u.login==='diomande')&&typeof W.showNotif==='function')W.showNotif('🧹 '+removed.length+' doublon(s) de notes fusionné(s) : une seule fiche par élève et par évaluation.','info'); }catch(e){}
+     }
+   }catch(e){ console.warn('[PGNU]',e); }
+   busy=false;
+   last=d.notes.length+':'+(d.notes[0]&&d.notes[0].id)+':'+(d.notes[d.notes.length-1]&&d.notes[d.notes.length-1].id);
+   return removed.length;
+ }
+ function wrap(n){
+   var f=W[n]; if(typeof f!=='function'||f.__pgnu)return;
+   var w=function(){ try{heal(true);}catch(e){} return f.apply(this,arguments); };
+   w.__pgnu=1; Object.keys(f).forEach(function(k){try{w[k]=f[k];}catch(e){}}); W[n]=w; try{(0,eval)(n+'=window.'+n);}catch(e){}
+ }
+ function tick(){ try{ if(D.hidden)return; wrap('genBulletin'); wrap('renderResultats'); heal(false); }catch(e){} }
+ setInterval(tick,3000); setTimeout(tick,1500);
+ W.PGNU={heal:heal,version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-rafraichissement-calme">
+/* ══════════════════════════════════════════════════════════════════════
+   [pgnep-rafraichissement-calme] — Mises à jour discrètes et sans blocage.
+   Constat : chaque donnée reçue par la synchro temps réel (y compris l'écho de vos propres enregistrements et de la file
+   « n données en attente ») relançait immédiatement l'actualisation complète de l'écran (tableau de bord : tous les élèves,
+   toutes les notes) puis déclenchait une erreur (updateBadges inexistante). Sous synchro continue, l'écran se
+   redessinait en boucle : application figée, boutons sans réponse, enregistrement qui « tourne ».
+   Correctif : (1) les actualisations sont regroupées (au plus une toutes les 3 s) ; (2) elles attendent la fin de la saisie en cours
+   (frappe dans un champ) ; (3) elles sont reportées quand l'application est en arrière-plan ; (4) l'erreur est supprimée.
+   Aucune donnée n'est modifiée : seule la fréquence du redessin change ; la dernière actualisation est toujours exécutée.
+   ══════════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGRC)return;
+ var W=window,D=document,lastRun=0,timer=null,pend=false,lastIn=0,orig=null;
+ if(typeof W.updateBadges!=='function'){ W.updateBadges=function(){}; try{(0,eval)('updateBadges=window.updateBadges');}catch(e){} }
+ ['input','keydown','paste','change'].forEach(function(ev){ D.addEventListener(ev,function(){ lastIn=Date.now(); },true); });
+ function saisie(){ return Date.now()-lastIn<2500; }
+ function run(args){ lastRun=Date.now(); pend=false; try{ return orig.apply(W,args||[]); }catch(e){ console.warn('[PGRC]',e); } }
+ function fire(){
+   timer=null;
+   if(D.hidden)return;
+   if(saisie()){ timer=setTimeout(fire,1500); return; }
+   run();
+ }
+ function wrap(){
+   var f=W.refreshUI; if(typeof f!=='function'||f.__pgrc)return;
+   orig=f;
+   var w=function(){
+     var now=Date.now(),wait=Math.max(0,3000-(now-lastRun));
+     if(!D.hidden&&!timer&&wait===0&&!saisie()) return run(arguments);
+     pend=true; if(!timer) timer=setTimeout(fire,Math.max(wait,200));
+   };
+   w.__pgrc=1; W.refreshUI=w; try{(0,eval)('refreshUI=window.refreshUI');}catch(e){}
+ }
+ D.addEventListener('visibilitychange',function(){ if(!D.hidden&&pend&&!timer) timer=setTimeout(fire,300); });
+ wrap(); setTimeout(wrap,1500); setTimeout(wrap,5000);
+ W.PGRC={version:'1.0'};
+})();
+</script>
+
+<script id="pgnep-stats-resultats">
+/* ═════════════════════════════════════════════════════════════════
+   [pgnep-stats-resultats] — « Statistiques — Résultats par sexe et composition » (build 2026.12.21.80) — 100 % additif
+   Constat : ce bloc du tableau de bord (correspondant, directeur, maître…) affichait des lignes vides (titre « composition1 »,
+   colonnes École / Moyenne / Taux sans valeurs) : la fonction renderStatsIEPP lisait des champs (ecole, moy, taux) qui n'existent
+   pas dans ses propres résultats.
+   Correctif : le bloc affiche maintenant, pour chaque composition, un tableau par classe (effectifs, moyennes /20 et taux de
+   réussite — Garçons / Filles / Total) avec une ligne TOTAL, puis, quand plusieurs écoles sont dans le périmètre, un tableau
+   par école. Mêmes sources (getNotesFiltrees, getScopeEleves, calcNote) ; aucune donnée, aucun calcul de note modifié.
+   ═════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGSI)return;
+ var W=window, CLS=['CP1','CP2','CE1','CE2','CM1','CM2'], EV=['composition1','composition2','composition3','composition4'], LB=['Composition 1','Composition 2','Composition 3','Composition 4'];
+ function esc(s){ return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+ function m20(n){ var r=W.calcNote(n); return r&&r.maxMoy>0?r.moy/r.maxMoy*20:null; }
+ function agg(arr){
+   var s=0,k=0,ok=0; arr.forEach(function(n){ var v=m20(n); if(v==null||isNaN(v))return; s+=v;k++; if(v>=10)ok++; });
+   return {n:arr.length, moy:k?(s/k).toFixed(2):'—', taux:k?Math.round(ok/k*100)+'%':'—'};
+ }
+ var TH='style="padding:5px 8px;background:#f3f4f6;border-bottom:2px solid #e5e7eb;text-align:center;white-space:nowrap;"';
+ var TD='style="padding:5px 8px;border-bottom:1px solid #e5e7eb;text-align:center;"';
+ var TDL='style="padding:5px 8px;border-bottom:1px solid #e5e7eb;text-align:left;font-weight:600;"';
+ function row(label,g,f,t,bold){
+   var st=bold?' font-weight:800;background:#F0FAF5;':'';
+   function c(x,l){ return '<td style="padding:5px 8px;border-bottom:1px solid #e5e7eb;text-align:'+(l?'left':'center')+';'+st+(l?'font-weight:600;':'')+'">'+x+'</td>'; }
+   return '<tr>'+c(esc(label),1)+c(g.n)+c(f.n)+c(t.n)+c(g.moy)+c(f.moy)+c(t.moy)+c(g.taux)+c(f.taux)+c(t.taux)+'</tr>';
+ }
+ function head(first){
+   return '<thead><tr><th '+TH.replace('text-align:center','text-align:left')+' rowspan="2">'+first+'</th><th '+TH+' colspan="3">Effectif</th><th '+TH+' colspan="3">Moyenne /20</th><th '+TH+' colspan="3">Taux de réussite</th></tr>'+
+     '<tr>'+['G','F','Total','G','F','Total','G','F','Total'].map(function(x){return '<th '+TH+'>'+x+'</th>';}).join('')+'</tr></thead>';
+ }
+ function render(containerId){
+   var box=document.getElementById(containerId); if(!box)return;
+   var notes=(typeof W.getNotesFiltrees==='function')?W.getNotesFiltrees():[], eleves=(typeof W.getScopeEleves==='function')?W.getScopeEleves():[];
+   var byId=new Map(); eleves.forEach(function(e){ byId.set(e.id,e); });
+   var ecName={}; ((W.DB&&W.DB.ecoles)||[]).forEach(function(e){ ecName[e.id]=e.nom||e.id; });
+   var html='';
+   EV.forEach(function(ev,ei){
+     var ne=notes.filter(function(n){return n.eval_type===ev;}); if(!ne.length)return;
+     var sx=function(n,s){ var e=byId.get(n.eleve_id); return e&&e.sexe===s; };
+     var rows='', hasRow=false;
+     CLS.forEach(function(cl){
+       var nc=ne.filter(function(n){return n.classe===cl;}); if(!nc.length)return; hasRow=true;
+       rows+=row(cl,agg(nc.filter(function(n){return sx(n,'M');})),agg(nc.filter(function(n){return sx(n,'F');})),agg(nc));
+     });
+     if(!hasRow)return;
+     rows+=row('TOTAL',agg(ne.filter(function(n){return sx(n,'M');})),agg(ne.filter(function(n){return sx(n,'F');})),agg(ne),true);
+     var ecoles={}; ne.forEach(function(n){ var e=byId.get(n.eleve_id); var id=e&&e.ecole_id; if(id==null)return; (ecoles[id]=ecoles[id]||[]).push(n); });
+     var ids=Object.keys(ecoles), t2='';
+     if(ids.length>1){
+       ids.sort(function(a,b){return String(ecName[a]||a).localeCompare(String(ecName[b]||b),'fr');});
+       t2='<div style="font-weight:600;margin:12px 0 6px;color:var(--text2);">Par école</div><div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;">'+head('École')+'<tbody>'+
+         ids.map(function(id){ var a=ecoles[id]; return row(ecName[id]||id,agg(a.filter(function(n){return sx(n,'M');})),agg(a.filter(function(n){return sx(n,'F');})),agg(a)); }).join('')+'</tbody></table></div>';
+     }
+     html+='<div style="margin-bottom:22px;"><div style="font-weight:700;margin-bottom:6px;color:var(--ci-vert);">'+LB[ei]+'</div><div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;">'+head('Classe')+'<tbody>'+rows+'</tbody></table></div>'+t2+'</div>';
+   });
+   box.innerHTML=html||'<p style="color:var(--text3);font-size:13px;padding:12px;">Aucune note saisie dans votre périmètre.</p>';
+ }
+ function install(){ if(W.renderStatsIEPP&&W.renderStatsIEPP.__pgsi)return; render.__pgsi=1; W.renderStatsIEPP=render; try{(0,eval)('renderStatsIEPP=window.renderStatsIEPP');}catch(e){} }
+ install(); var k=0, iv=setInterval(function(){ install(); if(++k>40)clearInterval(iv); },750);
+ W.PGSI={version:'1.0',render:render};
+})();
+</script>
+
+<script id="pgnep-calcul-leger">
+/* ═════════════════════════════════════════════════════════════════
+   [pgnep-calcul-leger] — Tableaux de bord et statistiques sans gel (build 2026.12.21.79) — 100 % additif
+   Constat : « Cette page ne répond pas ». Pour un compte voyant beaucoup d'élèves (ex. correspondant : 2 900 élèves), la liste
+   du tableau de bord appelait pour CHAQUE élève la fonction getRang, qui re-trie TOUTES les notes de la classe, et calcNote
+   sur chacune (≈ 18 millions de calculs) : le navigateur se figeait plusieurs secondes (plusieurs dizaines sur téléphone).
+   Correctif : pendant l'exécution d'un affichage lourd (liste, âges, stats IEPP, stats compositions, impression de la liste),
+   les classements d'une même classe/évaluation et les moyennes d'une même note sont calculés UNE SEULE fois (mémoire temporaire
+   vidée à la fin de l'affichage). Résultats strictement identiques ; aucune donnée ni règle de calcul modifiée.
+   ═════════════════════════════════════════════════════════════════ */
+(function(){
+ if(window.PGCL)return;
+ var W=window, depth=0;
+ var NAMES=['renderDashListe','printDashListe','renderTableauAges','renderStatsIEPP','renderAllStatsCompositions','renderDashStatsEnrichi','renderDashboard'];
+ function rebind(n){ try{(0,eval)(n+'=window.'+n);}catch(e){} }
+ function memoGetRang(origRang, origCalc){
+   var cache={}; 
+   return function(eleveId,evalType,classe){
+     var key=String(classe)+'\u0001'+String(evalType), c=cache[key];
+     if(!c){
+       var notes=(W.DB&&W.DB.notes||[]).filter(function(n){return n.classe===classe&&n.eval_type===evalType;});
+       c={empty:!notes.length,first:new Map(),total:notes.length,grp:null};
+       if(!c.empty){
+         var scores=notes.map(function(n){var r=origCalc(n);return{eleve_id:n.eleve_id,moy20:r.maxMoy>0?Math.round(r.moy/r.maxMoy*2000)/100:0};}).sort(function(a,b){return b.moy20-a.moy20;});
+         var greater=new Map(), eq=new Map(), i;
+         for(i=0;i<scores.length;i++){ var v=scores[i].moy20; if(!greater.has(v)){greater.set(v,i);eq.set(v,0);} eq.set(v,eq.get(v)+1); }
+         for(i=0;i<scores.length;i++){ if(!c.first.has(scores[i].eleve_id)) c.first.set(scores[i].eleve_id,scores[i].moy20); }
+         c.greater=greater; c.eq=eq;
+       }
+       cache[key]=c;
+     }
+     if(c.empty) return null;
+     if(!c.first.has(eleveId)) return null;
+     var my=c.first.get(eleveId), nb=c.eq.get(my);
+     return {rang:c.greater.get(my)+1,total:c.total,exAequo:nb>1,nbEx:nb};
+   };
+ }
+ function light(fn){
+   var w=function(){
+     if(depth>0||typeof W.getRang!=='function'||typeof W.calcNote!=='function') return fn.apply(this,arguments);
+     var oR=W.getRang, oC=W.calcNote, wm=new WeakMap();
+     var mC=function(note){ if(note&&typeof note==='object'){ var r=wm.get(note); if(r===undefined){ r=oC.apply(this,arguments); wm.set(note,r); } return r; } return oC.apply(this,arguments); };
+     depth++;
+     try{
+       W.calcNote=mC; rebind('calcNote');
+       W.getRang=memoGetRang(oR,mC); rebind('getRang');
+       return fn.apply(this,arguments);
+     } finally {
+       W.calcNote=oC; rebind('calcNote'); W.getRang=oR; rebind('getRang'); depth--;
+     }
+   };
+   w.__pgcl=1; return w;
+ }
+ function wrap(){ NAMES.forEach(function(n){ var f=W[n]; if(typeof f==='function'&&!f.__pgcl){ W[n]=light(f); rebind(n); } }); }
+ wrap(); var k=0, iv=setInterval(function(){ wrap(); if(++k>40) clearInterval(iv); },750);
+ W.PGCL={version:'1.0'};
 })();
 </script>
 
