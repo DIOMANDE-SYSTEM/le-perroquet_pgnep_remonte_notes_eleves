@@ -38699,6 +38699,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
 'use strict';
 if(window.PGPREP) return;
 var W=window, MM=3.7795, PK='pgup_prefs';
+var POP=!!W.__PGUP_POPUP;   /* vrai quand ce code tourne DANS la fenêtre d'impression (voir openInPopup) */
+if(POP&&!W.showNotif){W.showNotif=function(msg){try{var t=document.createElement('div');t.className='pg-noprint';t.textContent=msg;t.style.cssText='position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:9px 14px;border-radius:9px;font:13px Arial;z-index:2147483600;max-width:90vw';document.body.appendChild(t);setTimeout(function(){t.remove();},4500);}catch(e){}};}
 var FM={A4:[210,297],A3:[297,420],A5:[148,210]};
 var LIBS={c2:'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',pdf:'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'};
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -38728,7 +38730,7 @@ function loadLibs(){
   if(!libP) libP=Promise.all([(W.html2canvas||inl('pgup-lib-c2'))?1:loadScript(LIBS.c2),((W.jspdf&&W.jspdf.jsPDF)||inl('pgup-lib-pdf'))?1:loadScript(LIBS.pdf)]).then(function(){},function(e){libP=null;throw e;});
   return libP;
 }
-setTimeout(function(){try{if(navigator.onLine!==false&&!isOff())loadLibs().catch(function(){});}catch(e){}},1200);
+if(!POP)setTimeout(function(){try{if(navigator.onLine!==false&&!isOff())loadLibs().catch(function(){});}catch(e){}},1200);
 
 /* ── document source ── */
 function cleanDoc(win){
@@ -38969,11 +38971,11 @@ function markBreaks(doc,s,cap){
 
 /* ── fenêtre de préparation ── */
 var UICSS='#pgup-ov{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(15,23,42,.55);z-index:2147483200;display:flex;align-items:center;justify-content:center;font-family:Arial,Helvetica,sans-serif;padding:10px;box-sizing:border-box}'+
- '#pgup-box{background:#fff;border-radius:12px;padding:16px 18px;width:min(470px,96vw);max-height:94vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.35);color:#0f172a;box-sizing:border-box}'+
- '#pgup-box h3{margin:0 0 10px;font-size:16px;color:#055a2b}#pgup-box .r{margin:9px 0 3px;font-size:13px;font-weight:700}#pgup-box label{font-size:13px;margin-right:12px;white-space:nowrap}#pgup-box .g{color:#64748b;font-size:12px}'+
+ '#pgup-box{background:#fff;border-radius:12px;padding:16px 18px;width:min(470px,96vw);max-height:94vh;max-height:calc(100dvh - 20px);overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;box-shadow:0 10px 40px rgba(0,0,0,.35);color:#0f172a;box-sizing:border-box}'+
+ '#pgup-box h3{margin:0 0 6px;font-size:15px;color:#055a2b}#pgup-box .r{margin:6px 0 2px;font-size:13px;font-weight:700}#pgup-box label{font-size:13px;margin-right:12px;white-space:nowrap}#pgup-box .g{color:#64748b;font-size:12px}'+
  '#pgup-box select,#pgup-box input[type=text],#pgup-box input[type=number]{padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;max-width:100%;box-sizing:border-box}'+
- '#pgup-info{margin:12px 0;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:12.5px;line-height:1.5}'+
- '#pgup-info.w{background:#fff7ed;border-color:#fed7aa}#pgup-box .bt{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}'+
+ '#pgup-info{margin:8px 0;padding:6px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:12.5px;line-height:1.5}'+
+ '#pgup-info.w{background:#fff7ed;border-color:#fed7aa}#pgup-box .bt{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;position:sticky;bottom:-16px;background:#fff;padding:8px 0 6px;box-shadow:0 -6px 8px -6px rgba(0,0,0,.25);z-index:2}'+
  '#pgup-box button{padding:11px 8px;border:0;border-radius:9px;font:700 13.5px Arial;color:#fff;cursor:pointer}#pgup-box button[disabled]{opacity:.55;cursor:wait}'+
  '#pgup-fab{position:fixed;bottom:12px;left:12px;z-index:2147483100;background:#055a2b;color:#fff;border:0;border-radius:20px;padding:8px 14px;font:700 12px Arial;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.3)}';
 
@@ -39011,6 +39013,7 @@ function openUI(ctx){
     clearTimeout(state.tm);
     state.tm=setTimeout(function(){
       var c=cur();$('pgup-info').textContent='Analyse du document…';
+      clearTimeout(state.wd);state.wd=setTimeout(function(){var ii=$('pgup-info');if(ii&&ii.textContent==='Analyse du document…')ii.textContent='Analyse un peu longue… vous pouvez déjà utiliser Imprimer, PDF, WhatsApp ou E-mail.';},9000);
       analyse(host,html,c).then(function(a){
         state.info=a;state.total=a.pages;
         var oriRad=o.querySelector('input[name=po]:checked');
@@ -39134,11 +39137,46 @@ function addFab(host,reopen){
 
 /* ═══ A) fenêtres d'impression ouvertes par l'application ═══ */
 function skip(w){try{var t=(w.document.title||'');return /^Tableau récapitulatif/i.test(t)||!!w.document.querySelector('meta[name=pgup-skip]');}catch(e){return true;}}
+/* ── La fenêtre de préparation tourne DANS la fenêtre d'impression (et non dans l'onglet d'origine) :
+   quand le navigateur met l'onglet d'origine en veille ou le ralentit, l'analyse, le PDF, l'impression,
+   WhatsApp et e-mail continuent de répondre. Repli automatique sur l'ancien fonctionnement en cas d'échec. ── */
+function openInPopup(w,real){
+  try{
+    if(!w||w.closed||isOff()||POP)return false;
+    if(!(w.PGPREP&&w.PGPREP.__pop)){
+      var tag=document.getElementById('pgnep-impression-universelle');if(!tag||!tag.textContent)return false;
+      w.__PGUP_POPUP=1;w.__pgupReal=real;
+      [['pgup-lib-c2','html2canvas'],['pgup-lib-pdf','jspdf']].forEach(function(q){if(!w[q[1]]){var e=document.getElementById(q[0]);if(e&&e.textContent)w.eval(e.textContent);}});
+      w.eval(tag.textContent);
+    }
+    if(w.PGPREP&&w.PGPREP.__pop&&w.PGPREP.openPopup){w.PGPREP.openPopup();return true;}
+  }catch(e){try{console.warn('[PGPREP] repli',e);}catch(x){}}
+  return false;
+}
+function openPopup(){
+  var w=W,real=w.__pgupReal||w.print;
+  var ctxOpen=function(){
+    var ctx={host:w,title:(w.document.title||'document'),html:function(){return cleanDoc(w);},
+      print:function(s,g,z){
+        var d=w.document,old=d.getElementById('pgup-css');if(old)old.remove();
+        var st=d.createElement('style');st.id='pgup-css';st.textContent=printCss(s,g,z);d.body.appendChild(st);markBreaks(d,s,ctx.cap);
+        w.__pgupBusy=1;setTimeout(function(){try{real.call(w);}catch(e){}w.__pgupBusy=0;addFab(w,ctxOpen);},150);
+      },onClose:function(){addFab(w,ctxOpen);}};
+    openUI(ctx);
+  };
+  w.print=function(){
+    if(isOff()||w.__pgupBusy||skip(w)||!w.document||!w.document.body){return real.apply(w,arguments);}
+    ctxOpen();
+  };
+  var iv=setInterval(function(){try{if(w.closed){clearInterval(iv);return;}var d=w.document;if(d&&d.body){['pgsh-btn','pgp-share'].forEach(function(id){var b=d.getElementById(id);if(b&&b.__pgupO!==2){b.__pgupO=2;b.onclick=function(e){if(e)e.stopPropagation();if(isOff()||skip(w))return;ctxOpen();};}});}}catch(e){clearInterval(iv);}},500);
+  ctxOpen();
+}
 function hookWin(w){
   try{
     if(w.__pgupHooked)return;w.__pgupHooked=1;
     var real=w.print;
     var ctxOpen=function(){
+      if(openInPopup(w,real))return;
       var ctx={host:w,title:(w.document.title||'document'),html:function(){return cleanDoc(w);},
         print:function(s,g,z){
           var d=w.document,old=d.getElementById('pgup-css');if(old)old.remove();
@@ -39157,6 +39195,7 @@ function hookWin(w){
   }catch(e){}
 }
 (function(){
+  if(POP)return;
   var prev=W.open;if(prev.__pgup)return;
   var n=function(){var w=prev.apply(this,arguments);try{var u=arguments[0];if(w&&(!u||/^(about:blank|blob:|data:)?$/.test(String(u))||String(u).indexOf(location.origin)===0))hookWin(w);}catch(e){}return w;};
   n.__pgup=1;W.open=n;
@@ -39164,6 +39203,7 @@ function hookWin(w){
 
 /* ═══ B) impression de la page affichée (window.print) ═══ */
 (function(){
+  if(POP)return;
   var op=W.print;if(!op||op.__pgup)return;
   var np=function(){
     if(isOff()||W.__pgupBusy||document.getElementById('pgup-ov'))return op.apply(this,arguments);
@@ -39188,6 +39228,7 @@ function hookWin(w){
 
 /* ═══ C) partage direct (PV, etc.) : même fenêtre de préparation ═══ */
 (function(){
+  if(POP)return;
   var iv=setInterval(function(){
     var S=W.PGSHARE2;if(!S||S.partager.__pgup)return;
     var o=S.partager;
@@ -39203,7 +39244,7 @@ function hookWin(w){
   },700);
 })();
 
-W.PGPREP={version:'3.2',off:function(){try{localStorage.setItem('pgup_off','1');}catch(e){}},on:function(){try{localStorage.removeItem('pgup_off');}catch(e){}},
+W.PGPREP={version:'3.2',__pop:POP,openPopup:openPopup,cleanDoc:cleanDoc,off:function(){try{localStorage.setItem('pgup_off','1');}catch(e){}},on:function(){try{localStorage.removeItem('pgup_off');}catch(e){}},
   open:openUI,makePdf:function(html,s){return makePdf(W,html,Object.assign(getP(),s||{}));},analyse:function(html,s){return analyse(W,html,Object.assign(getP(),s||{}));},plan:plan,geom:geom,markBreaks:markBreaks,printCss:printCss};
 console.log('✅ PGNEP : préparation universelle des impressions / PDF / partage');
 })();
