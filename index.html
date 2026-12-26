@@ -31964,6 +31964,253 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
 })();
 
 </script>
+<script id="pgnep-sync-manuelle">
+/* PGNEP 3.2 — SYNCHRONISATION MANUELLE (+ automatique à la fermeture) — module additif, aucune donnée supprimée ni modifiée.
+   Principe : la plateforme ne communique plus en continu avec le serveur. Elle reste rapide et travaille sur les données de l'appareil.
+   • Au démarrage de la session : chargement normal des données DU PÉRIMÈTRE du compte (école / classe / IEPP / DRENAET… selon le profil).
+   • Ensuite : les modifications (élèves, notes, écoles, corbeille) sont gardées dans la file durable de l'appareil (rien n'est perdu),
+     sans envoi automatique, sans rechargement complet, sans écoute temps réel des élèves et des notes.
+   • Bouton « 🔄 Synchroniser » (barre du haut) : envoie ce compte-là puis reçoit les nouveautés de ce périmètre-là, et rien d'autre.
+   • À la déconnexion : envoi automatique des modifications en attente (avec possibilité de ne pas attendre). À la fermeture de l'onglet :
+     tentative d'envoi ; sinon les modifications restent en file et partent à la prochaine synchronisation.
+   • Réglage « Automatique » conservé : il rétablit exactement l'ancien fonctionnement (après rechargement de la page). */
+(function(){
+ if(window.PGMS)return;
+ var W=window,D=document,KM='pgnep_sync_mode',KL='pgnep_sync_last_';
+ var GATED={eleves:1,notes:1,ecoles:1,corbeille:1};          /* « users » et les données de messagerie / documents restent immédiates */
+ var FORCE=0,busy=false,LOADED='',lastFond=0,lastRes=null;
+ function $(i){return D.getElementById(i);}
+ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function manuel(){try{return localStorage.getItem(KM)!=='auto';}catch(e){return true;}}
+ function login(){try{return (typeof currentUser!=='undefined'&&currentUser&&currentUser.login)||'';}catch(e){return '';}}
+ function Q(){return W.PGSYNC&&W.PGSYNC._Q?W.PGSYNC._Q:null;}
+ function mine(){try{return W.PGSYNC&&PGSYNC.miennes?PGSYNC.miennes():0;}catch(e){return 0;}}
+ function notif(m,t){try{if(typeof showNotif==='function')showNotif(m,t||'info');}catch(e){}}
+ function hm(t){try{return new Date(t).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});}catch(e){return '';}}
+ function last(){try{return +localStorage.getItem(KL+login())||0;}catch(e){return 0;}}
+ function setLast(){try{localStorage.setItem(KL+login(),String(Date.now()));}catch(e){}}
+
+ /* ───────── 1) l'envoi automatique est retenu (la file durable garde tout) ───────── */
+ function gateW(){
+   var S=W.PGSB;if(!S||S.__pgmsW)return;var inner=S.write;if(typeof inner!=='function')return;
+   var mk=function(f){
+     if(f.__pgmsG)return f;
+     var g=function(rec){
+       try{
+         if(manuel()&&!FORCE&&rec&&GATED[rec.c]&&Q()&&Q().has(rec.c+'/'+(rec.i!==undefined?rec.i:rec.id))){
+           var e=new Error('En attente de la synchronisation manuelle');e.code='timeout';   /* « timeout » : aucune alerte d'erreur, la fiche reste en file */
+           return Promise.reject(e);
+         }
+       }catch(x){}
+       return f.apply(this,arguments);
+     };
+     Object.keys(f).forEach(function(k){try{g[k]=f[k];}catch(e){}});g.__pgmsG=1;return g;
+   };
+   var cur=mk(inner);
+   try{Object.defineProperty(S,'write',{configurable:true,enumerable:true,get:function(){return cur;},set:function(v){cur=(typeof v==='function')?mk(v):v;}});S.__pgmsW=1;}catch(e){}
+ }
+ /* ───────── 2) plus de rechargement complet automatique (le premier chargement de la session reste normal) ───────── */
+ function gateL(){
+   if(W.__pgmsL)return;var d=Object.getOwnPropertyDescriptor(W,'_loadFirebaseDB');if(!d||d.get||typeof d.value!=='function')return;
+   var mk=function(f){
+     if(f.__pgmsG)return f;
+     var g=function(){
+       var l=login();
+       if(manuel()&&!FORCE&&l&&LOADED===l)return Promise.resolve();
+       var p=f.apply(this,arguments);
+       Promise.resolve(p).then(function(){var x=login();if(x)LOADED=x;},function(){});
+       return p;
+     };
+     Object.keys(f).forEach(function(k){try{g[k]=f[k];}catch(e){}});g.__pgmsG=1;return g;
+   };
+   var cur=mk(d.value);
+   try{Object.defineProperty(W,'_loadFirebaseDB',{configurable:true,enumerable:true,get:function(){return cur;},set:function(v){cur=(typeof v==='function')?mk(v):v;}});W.__pgmsL=1;}catch(e){}
+ }
+ /* ───────── 3) plus d'écoute temps réel sur les élèves et les notes (les autres écoutes — messages, documents — continuent) ───────── */
+ function chans(){
+   try{
+     var c=W.PGSB&&PGSB.client;if(!c||!c.getChannels||!manuel())return;
+     c.getChannels().forEach(function(ch){if(/pg-(eleves|notes)-/.test(String(ch.topic||''))){try{c.removeChannel(ch);}catch(e){}}});
+   }catch(e){}
+ }
+
+ /* ───────── synchronisation ───────── */
+ function envoyer(){
+   var before=mine();
+   if(!W.PGSYNC||!PGSYNC.flush)return Promise.resolve({avant:before,apres:before});
+   return Promise.resolve(PGSYNC.flush(true)).then(function(){return {avant:before,apres:mine()};},function(){return {avant:before,apres:mine()};});
+ }
+ function recevoir(){
+   if(!W._fb||typeof _fb.getAll!=='function'||!W._firebaseReady)return Promise.resolve(0);
+   if(W.PGPRT&&PGPRT.actif&&PGPRT.actif()&&PGPRT.synchroniser){            /* serveur qui contrôle le périmètre : chemin officiel « Ma synchronisation » */
+     return Promise.resolve(PGPRT.synchroniser(false)).then(function(){return -1;});
+   }
+   var cols=['eleves','notes','ecoles','corbeille'];                          /* lecture limitée au périmètre du compte (même fonction qu'à la connexion) */
+   return Promise.all(cols.map(function(c){return Promise.resolve(_fb.getAll(c)).then(function(a){return {c:c,a:a};});})).then(function(rs){
+     var av=null,n=0;try{if(W.PGTENU)av=PGTENU.avant();}catch(e){}
+     rs.forEach(function(r){
+       if(!Array.isArray(r.a))return;
+       if(!r.a.length&&(DB[r.c]||[]).length)return;                           /* jamais remplacer des données locales par une liste vide */
+       DB[r.c]=r.a;n+=r.a.length;
+     });
+     try{if(av)PGTENU.apres(av);}catch(e){}
+     try{if(W.PGSYNC&&PGSYNC.mergePending)PGSYNC.mergePending();}catch(e){}   /* ce qui n'a pas pu partir reste affiché */
+     return n;
+   });
+ }
+ function rafraichir(){
+   try{if(typeof updateStats==='function')updateStats();}catch(e){}
+   try{if(typeof refreshUI==='function')refreshUI();}catch(e){}
+   try{if(W.PGMAJ)PGMAJ.later(0);}catch(e){}
+ }
+ /* opts.envoiSeul : envoi seulement (fermeture) */
+ function sync(raison,opts){
+   opts=opts||{};
+   if(busy)return Promise.resolve(lastRes);
+   if(!login()){return Promise.resolve(null);}
+   if(navigator.onLine===false){
+     var n0=mine();notif('📴 Pas de connexion. '+(n0?n0+' modification(s) restent sur l’appareil et partiront à la prochaine synchronisation.':'Vos données restent sur l’appareil.'),'warning');
+     return Promise.resolve({hors:true,avant:n0,apres:n0});
+   }
+   busy=true;FORCE++;maj();
+   var res={avant:mine(),apres:0,recu:0,err:''};
+   return envoyer().then(function(r){res.avant=r.avant;res.apres=r.apres;
+     if(opts.envoiSeul)return 0;
+     return recevoir().then(function(n){res.recu=n;return n;},function(e){res.err=(e&&e.message)||String(e);return 0;});
+   }).then(function(){
+     res.apres=mine();if(!res.err||res.avant>res.apres)setLast();
+     if(!opts.envoiSeul)rafraichir();
+   }).catch(function(e){res.err=(e&&e.message)||String(e);}).then(function(){
+     FORCE=Math.max(0,FORCE-1);busy=false;lastRes=res;maj();
+     if(!opts.silencieux){
+       var env=Math.max(0,res.avant-res.apres);
+       if(res.apres>0)notif('⚠️ '+res.apres+' modification(s) n’ont pas pu être envoyées ; elles restent sur l’appareil. Réessayez avec une meilleure connexion.','warning');
+       else if(res.err)notif('⚠️ Synchronisation incomplète : '+res.err+'. Vos données restent sur l’appareil.','warning');
+       else notif('✅ Synchronisation terminée'+(env?' — '+env+' envoyée(s)':'')+(res.recu>0?' — '+res.recu+' fiche(s) du périmètre à jour':'')+'.','success');
+     }
+     return res;
+   });
+ }
+
+ /* ───────── fermeture : déconnexion et fermeture de l'onglet ───────── */
+ function overlay(txt,skip){
+   var o=$('pgms-ov');if(o)o.remove();o=D.createElement('div');o.id='pgms-ov';
+   o.innerHTML='<div class="b"><div style="font-size:30px">🔄</div><div style="font-weight:800;margin:6px 0">'+esc(txt)+'</div><div style="font-size:12.5px;color:#5b6b63">Vos données restent aussi enregistrées sur cet appareil.</div><button type="button">Continuer sans attendre</button></div>';
+   o.querySelector('button').onclick=skip;D.body.appendChild(o);return o;
+ }
+ function wrapLogout(){
+   var o=W.doLogout;if(typeof o!=='function'||o.__pgms)return;
+   var w=function(){
+     var self=this,a=arguments;
+     if(!manuel()||W.__pgmsClosing)return o.apply(self,a);
+     var n=mine();
+     if(!confirm('Déconnexion ?'+(n?'\n\n'+n+' modification(s) en attente seront envoyées avant la fermeture.':'')))return;
+     W.__pgmsClosing=1;
+     var done=false,go=function(){
+       if(done)return;done=true;var ov=$('pgms-ov');if(ov)ov.remove();
+       var oc=W.confirm;W.confirm=function(){return true;};
+       try{o.apply(self,a);}finally{W.confirm=oc;W.__pgmsClosing=0;}
+     };
+     if(!n||navigator.onLine===false){if(n)notif('📴 Hors connexion : '+n+' modification(s) restent sur l’appareil et partiront à votre prochaine synchronisation.','warning');return go();}
+     overlay('Envoi de vos modifications avant la fermeture…',go);
+     var t=setTimeout(go,25000);
+     sync('fermeture',{envoiSeul:true,silencieux:true}).then(function(r){
+       clearTimeout(t);
+       if(r&&r.apres>0)notif('⚠️ '+r.apres+' modification(s) n’ont pas pu partir ; elles restent sur l’appareil et seront envoyées à la prochaine synchronisation.','warning');
+       go();
+     });
+   };
+   Object.keys(o).forEach(function(k){try{w[k]=o[k];}catch(e){}});w.__pgms=1;W.doLogout=w;try{(0,eval)('doLogout=window.doLogout');}catch(e){}
+ }
+ function fond(){
+   try{
+     if(!manuel()||!login()||busy||navigator.onLine===false||!mine())return;
+     if(Date.now()-lastFond<15000)return;lastFond=Date.now();
+     FORCE++;var fin=function(){FORCE=Math.max(0,FORCE-1);maj();};
+     Promise.resolve(PGSYNC.flush(true)).then(fin,fin);
+   }catch(e){}
+ }
+ W.addEventListener('pagehide',fond);
+ D.addEventListener('visibilitychange',function(){if(D.visibilityState==='hidden')fond();});
+
+ /* ───────── interface ───────── */
+ function css(){
+   if($('pgms-css'))return;var s=D.createElement('style');s.id='pgms-css';s.textContent=
+   '#pgms-wrap{display:inline-flex;gap:6px;align-items:center;margin-right:8px}'+
+   '#pgms-btn{position:relative;font:inherit;font-weight:700;cursor:pointer;border:1px solid #BFE3CD;background:#fff;color:#0B5C33;border-radius:10px;padding:8px 12px;white-space:nowrap;min-height:38px}'+
+   '#pgms-btn.att{border-color:#F5C48A;background:#FFF7ED;color:#9A3412}#pgms-btn[disabled]{opacity:.7;cursor:progress}'+
+   '#pgms-btn .bd{display:inline-block;min-width:18px;padding:0 5px;margin-left:6px;border-radius:9px;background:#E67E00;color:#fff;font-size:11px;line-height:18px;text-align:center}'+
+   '#pgms-set{font:inherit;cursor:pointer;border:1px solid #d6ded9;background:#fff;border-radius:10px;padding:8px 10px;min-height:38px}'+
+   '@media(max-width:820px){#pgms-btn .tx{display:none}#pgms-btn{padding:8px 10px}}'+
+   'body.pgms-on #pgsd,body.pgms-on #pgs-pill{display:none!important}'+
+   '#pgms-ov,#pgms-pan{position:fixed;inset:0;z-index:100090;background:rgba(10,30,20,.55);display:flex;align-items:center;justify-content:center;padding:12px}'+
+   '#pgms-ov .b,#pgms-pan .b{background:#fff;color:#1c2b23;border-radius:14px;max-width:460px;width:100%;max-height:calc(100dvh - 24px);overflow:auto;padding:18px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.35)}'+
+   '#pgms-ov button,#pgms-pan button{font:inherit;font-weight:700;cursor:pointer;border:1px solid #cfd8d3;background:#fff;border-radius:8px;padding:9px 14px;min-height:40px;margin-top:10px}'+
+   '#pgms-pan .b{text-align:left;font-size:13.5px;line-height:1.5}#pgms-pan .pr{background:#0B6B3A;color:#fff;border-color:#0B6B3A}#pgms-pan label{display:block;margin:6px 0}';
+   D.head.appendChild(s);
+ }
+ function maj(){
+   try{
+     D.body.classList.toggle('pgms-on',manuel());
+     var w=$('pgms-wrap');
+     if(!manuel()||!login()){if(w)w.style.display='none';return;}
+     css();
+     if(!w){
+       var add=$('btn-add');if(!add||!add.parentNode)return;
+       w=D.createElement('span');w.id='pgms-wrap';
+       w.innerHTML='<button type="button" id="pgms-btn" title="Envoyer mes modifications et recevoir les nouveautés de mon périmètre"><span class="ic">🔄</span><span class="tx"> Synchroniser</span><span class="bd" style="display:none"></span></button><button type="button" id="pgms-set" title="Réglages de synchronisation" aria-label="Réglages de synchronisation">⚙</button>';
+       add.parentNode.insertBefore(w,add);
+       $('pgms-btn').onclick=function(){sync('bouton');};$('pgms-set').onclick=panneau;
+     }
+     w.style.display='';
+     var n=mine(),b=$('pgms-btn');
+     b.disabled=busy;b.querySelector('.ic').textContent=busy?'⏳':'🔄';
+     b.classList.toggle('att',n>0);
+     var bd=b.querySelector('.bd');bd.style.display=n>0?'inline-block':'none';bd.textContent=n;
+     b.title=(n?n+' modification(s) à envoyer. ':'')+'Dernière synchronisation : '+(last()?hm(last()):'aucune depuis cet appareil');
+   }catch(e){}
+ }
+ function panneau(){
+   css();var o=$('pgms-pan');if(o)o.remove();o=D.createElement('div');o.id='pgms-pan';
+   var n=mine(),m=manuel();
+   o.innerHTML='<div class="b"><h3 style="margin:0 0 8px">🔄 Synchronisation</h3>'+
+     '<p style="margin:0 0 8px">Mode <b>manuel</b> : la plateforme travaille sur les données de cet appareil, sans échange permanent avec le serveur — elle reste rapide. '+
+     'Touchez <b>🔄 Synchroniser</b> pour envoyer vos modifications et recevoir les nouveautés. Elles sont aussi envoyées automatiquement à la déconnexion.</p>'+
+     '<p style="margin:0 0 8px">Seules les données de <b>votre périmètre</b> (selon votre compte) sont envoyées et reçues, jamais celles d’un autre utilisateur.</p>'+
+     '<div style="background:#F3F8F5;border-radius:8px;padding:8px 10px;margin:8px 0">À envoyer : <b>'+n+'</b> modification(s)<br>Dernière synchronisation : <b>'+(last()?esc(hm(last())):'aucune depuis cet appareil')+'</b></div>'+
+     '<label><input type="radio" name="pgms-m" value="manuel"'+(m?' checked':'')+'> Manuelle + à la fermeture <small>(recommandé)</small></label>'+
+     '<label><input type="radio" name="pgms-m" value="auto"'+(m?'':' checked')+'> Automatique <small>(ancien fonctionnement, rechargement de la page)</small></label>'+
+     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="pr" id="pgms-go">Synchroniser maintenant</button><button type="button" id="pgms-x">Fermer</button></div></div>';
+   D.body.appendChild(o);
+   o.addEventListener('click',function(e){if(e.target===o)o.remove();});
+   $('pgms-x').onclick=function(){o.remove();};
+   $('pgms-go').onclick=function(){o.remove();sync('panneau');};
+   [].forEach.call(o.querySelectorAll('input[name=pgms-m]'),function(r){r.onchange=function(){
+     try{localStorage.setItem(KM,r.value);}catch(e){}
+     o.remove();maj();
+     if(r.value==='auto'){if(confirm('Le mode automatique sera actif après rechargement de la page. Recharger maintenant ?'))location.reload();}
+     else notif('Mode manuel activé.','success');
+   };});
+ }
+ /* après une connexion : rappel discret s'il reste des modifications d'une session précédente */
+ var prevLogin='';
+ function tick(){
+   try{
+     gateW();gateL();chans();
+     var l=login();
+     if(!l){LOADED='';prevLogin='';}
+     else if(l!==prevLogin){prevLogin=l;setTimeout(function(){var n=mine();if(manuel()&&n>0)notif('🔄 '+n+' modification(s) de votre dernière session attendent d’être envoyées : touchez « Synchroniser ».','info');},6000);}
+     if(l&&!LOADED&&((DB.eleves&&DB.eleves.length)||(DB.ecoles&&DB.ecoles.length)))LOADED=l;
+     maj();
+   }catch(e){}
+ }
+ setInterval(tick,1500);setTimeout(tick,100);
+ setInterval(wrapLogout,1000);wrapLogout();
+ W.PGMS={sync:sync,manuel:manuel,panneau:panneau,en_attente:mine,version:'1.0'};
+})();
+
+</script>
+
 
 
 
