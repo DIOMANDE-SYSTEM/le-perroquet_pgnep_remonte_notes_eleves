@@ -32210,6 +32210,86 @@ console.log('✅ PGNEP : anti-doublons DRENAET / IEPP / écoles chargé');
 })();
 
 </script>
+<script id="pgnep-tri-ecoles-etat">
+/* PGNEP — Classement des écoles dans « Détail par école » des États des résultats des compositions.
+   Choix : Ordre initial · Rang 1er → dernier · Rang dernier → 1er · École A → Z · École Z → A.
+   Module additif : il ne change que l'ORDRE d'affichage des lignes (jamais un chiffre, un rang ou une note).
+   La ligne TOTAL reste en bas ; les écoles sans résultat (rang « — ») restent à la fin quand on classe par rang.
+   Le choix est gardé sur l'appareil et s'applique à l'écran, à l'impression / PDF, à Word et à Excel. */
+(function(){
+ if(window.PGTRE)return;
+ var W=window,D=document,KEY='pgnep_tri_ecoles';
+ var MODES=[['orig','Ordre initial'],['r1','Rang : 1er → dernier'],['r9','Rang : dernier → 1er'],['az','École : A → Z'],['za','École : Z → A']];
+ function mode(){try{var m=localStorage.getItem(KEY);return MODES.some(function(x){return x[0]===m;})?m:'orig';}catch(e){return 'orig';}}
+ function setMode(m){try{localStorage.setItem(KEY,m);}catch(e){}}
+ function norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim();}
+ function estEcoles(t){var th=t.querySelectorAll('thead th');return th.length>=3&&norm(th[0].textContent)==='ecole'&&norm(th[th.length-1].textContent)==='rang';}
+ function lignes(t){var tb=t.tBodies[0];if(!tb)return null;var data=[],fin=[];[].slice.call(tb.rows).forEach(function(r){var c=r.cells[0];(c&&c.tagName==='TD'?data:fin).push(r);});return {tb:tb,data:data,fin:fin};}
+ function nom(r){return String(r.cells[0].textContent).trim();}
+ function rang(r){var c=r.cells[r.cells.length-1],x=/^\s*(\d+)/.exec(c?c.textContent:'');return x?+x[1]:Infinity;}
+ function cmpN(a,b){return nom(a).localeCompare(nom(b),'fr',{numeric:true,sensitivity:'base'});}
+ function comparateur(m){
+  if(m==='az')return cmpN;
+  if(m==='za')return function(a,b){return cmpN(b,a);};
+  if(m==='r1')return function(a,b){var x=rang(a),y=rang(b);if(x===y)return cmpN(a,b);if(x===Infinity)return 1;if(y===Infinity)return -1;return x-y;};
+  if(m==='r9')return function(a,b){var x=rang(a),y=rang(b);if(x===y)return cmpN(a,b);if(x===Infinity)return 1;if(y===Infinity)return -1;return y-x;};
+  return function(a,b){return a.__pgo-b.__pgo;};
+ }
+ /* range les lignes d'un tableau ; renvoie {n, sans} */
+ function trier(t,m){
+  var L=lignes(t);if(!L)return {n:0,sans:0};
+  L.data.forEach(function(r,i){if(r.__pgo==null)r.__pgo=i;});
+  if(L.data.length<2)return {n:L.data.length,sans:0};
+  var arr=L.data.slice().sort(comparateur(m));
+  arr.forEach(function(r){L.tb.appendChild(r);});L.fin.forEach(function(r){L.tb.appendChild(r);});
+  return {n:arr.length,sans:arr.filter(function(r){return rang(r)===Infinity;}).length};
+ }
+ /* ───── écran ───── */
+ (function(){if(D.getElementById('pgtre-css'))return;var s=D.createElement('style');s.id='pgtre-css';
+  s.textContent='.pgtre-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 6px;padding:6px 8px;background:#F1F5F9;border:1px solid #E2E8F0;border-radius:10px;font:12.5px system-ui,Arial,sans-serif;color:#1F2937;text-align:left}.pgtre-bar select{padding:6px 8px;border:1px solid #CBD5E1;border-radius:8px;font:13px system-ui,Arial;max-width:100%;background:#fff}.pgtre-bar .pgtre-n{color:#64748B;font-size:11.5px}@media print{.pgtre-bar{display:none!important}}';
+  D.head.appendChild(s);})();
+ function options(m){return MODES.map(function(x){return '<option value="'+x[0]+'"'+(x[0]===m?' selected':'')+'>'+x[1]+'</option>';}).join('');}
+ function barre(t){
+  var b=D.createElement('div');b.className='pgtre-bar pg-noprint';b.setAttribute('data-pgtre','1');
+  b.innerHTML='<b>↕️ Classer les écoles :</b><select class="filter-select" aria-label="Classer les écoles">'+options(mode())+'</select><span class="pgtre-n"></span>';
+  b.querySelector('select').addEventListener('change',function(){setMode(this.value);appliquer();});
+  t.parentNode.insertBefore(b,t);t.__pgbar=b;return b;
+ }
+ function appliquer(){
+  var m=mode(),ts=[].slice.call(D.querySelectorAll('table.ann-tb')).filter(estEcoles);
+  ts.forEach(function(t){
+   var L=lignes(t);if(!L||L.data.length<2)return;
+   var b=t.__pgbar&&t.__pgbar.isConnected?t.__pgbar:barre(t),sel=b.querySelector('select');
+   if(sel.value!==m)sel.value=m;
+   if(t.__pgm!==m){var r=trier(t,m);t.__pgm=m;
+    b.querySelector('.pgtre-n').textContent=r.n+' école(s)'+((m==='r1'||m==='r9')&&r.sans?' · '+r.sans+' sans résultat, placée(s) à la fin':'');}
+  });
+ }
+ var tm=0;function plan(){if(tm)return;tm=setTimeout(function(){tm=0;try{if(D.querySelector('table.ann-tb'))appliquer();}catch(e){}},40);}
+ try{new MutationObserver(plan).observe(D.body,{childList:true,subtree:true});}catch(e){}
+ /* ───── impression / PDF / Word / Excel : même ordre que l'écran ───── */
+ function trierHtml(h){
+  var m=mode();if(m==='orig'||typeof h!=='string'||h.indexOf('ann-tb')<0||h.indexOf('Rang')<0)return h;
+  return h.replace(/<table class="ann-tb">[\s\S]*?<\/table>/g,function(s){
+   if(s.indexOf('Rang')<0)return s;
+   var d=D.createElement('div');d.innerHTML=s;var t=d.firstElementChild;
+   if(!t||t.tagName!=='TABLE'||!estEcoles(t))return s;
+   trier(t,m);return t.outerHTML;
+  });
+ }
+ function envelopper(){
+  var A=W.PGANN;if(!A||A.__pgtre)return;
+  ['assembler','docx','xlsx'].forEach(function(k){
+   var f=A[k];if(typeof f!=='function')return;
+   var g=function(h){var a=[].slice.call(arguments);if(typeof h==='string')a[0]=trierHtml(h);return f.apply(this,a);};
+   for(var p in f)g[p]=f[p];A[k]=g;
+  });
+  A.__pgtre=1;
+ }
+ envelopper();setInterval(envelopper,2000);
+ W.PGTRE={mode:mode,set:function(m){setMode(m);appliquer();},appliquer:appliquer,trierHtml:trierHtml,version:'1.0'};
+})();
+</script>
 
 
 
